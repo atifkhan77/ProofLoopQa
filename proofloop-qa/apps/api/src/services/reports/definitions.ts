@@ -2,7 +2,11 @@
 export const DEFINITIONS = {
   passRate: {
     name: 'Overall pass rate',
-    text: 'Passed manual results divided by all manual results recorded in the period (passed, failed, blocked and skipped), rounded down. A test case counts once per test cycle, with its latest result. Automated tests and API requests are not included; they have rates of their own.',
+    text: 'Test cases whose latest manual result in the period is passed, divided by all test cases with a result (passed, failed, blocked or skipped) in the period, rounded down. The release quality gate applies the same rule to all results ever recorded, so both agree when the period contains every result. Automated tests and API requests are not included.',
+  },
+  manualResults: {
+    name: 'Manual results recorded',
+    text: 'Every result recorded in a test cycle in the period, on the day it was recorded. A test case counts once per test cycle, so it can appear several times. This differs from the overall pass rate, which uses only the latest result of each test case.',
   },
   automatedTests: {
     name: 'Automated tests',
@@ -14,11 +18,15 @@ export const DEFINITIONS = {
   },
   apiAdhoc: {
     name: 'Single API requests',
-    text: 'Requests sent one at a time from the API workspace. They are often exploratory, so read their pass rate with care.',
+    text: 'Requests sent one at a time from the API workspace. They are often exploratory, so read their results with care.',
   },
-  covered: {
-    name: 'Covered by a test case',
-    text: 'Requirements with at least one linked test case, divided by all requirements. This is the current state, whatever the period.',
+  coverage: {
+    name: 'Requirement coverage',
+    text: 'Requirements with at least one linked test case and no active critical defect on any of them, divided by all requirements, rounded down. This is the figure of the release quality gate. It is the current state, whatever the period.',
+  },
+  linked: {
+    name: 'Linked to a test case',
+    text: 'Requirements with at least one linked test case, with or without defects, divided by all requirements. This is the current state, whatever the period.',
   },
   executed: {
     name: 'Executed',
@@ -27,10 +35,6 @@ export const DEFINITIONS = {
   passing: {
     name: 'Passing',
     text: 'Executed requirements for which every executed test case passed, divided by all requirements.',
-  },
-  unblocked: {
-    name: 'Covered without critical defects',
-    text: 'Requirements with at least one test case and no active critical defect on any of them, divided by all requirements. The release quality gate uses this figure.',
   },
   activeDefects: {
     name: 'Defects not closed',

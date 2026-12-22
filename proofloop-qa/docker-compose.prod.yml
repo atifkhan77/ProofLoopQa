@@ -1,0 +1,149 @@
+# Production stack. Secrets come from the environment and have no defaults:
+#   docker compose --env-file .env.production -f docker-compose.prod.yml up -d --build
+# With the automation worker (read "Automation worker" in the README first):
+#   docker compose --env-file .env.production -f docker-compose.prod.yml --profile automation up -d --build
+# Always pass --env-file: without it, Compose reads the development .env.
+
+name: proofloop-prod # never shares containers or volumes with the development stack
+
+x-hardening: &hardening
+  init: true
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+  read_only: true
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
+x-server-environment: &server-environment
+  NODE_ENV: production
+  DATABASE_URL: postgresql://proofloop:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (hex characters only, it becomes part of a URL)}@postgres:5432/proofloop?schema=public
+  REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD (hex characters only, it becomes part of a URL)}@redis:6379
+  ENCRYPTION_KEY: ${ENCRYPTION_KEY:?set ENCRYPTION_KEY (32 bytes, hex or base64)}
+  FRONTEND_URL: ${FRONTEND_URL:?set FRONTEND_URL, the public address of the web app}
+  EVIDENCE_STORAGE_DIR: /data/evidence
+  EVIDENCE_RETENTION_DAYS: ${EVIDENCE_RETENTION_DAYS:-30}
+
+services:
+  # Neither Postgres nor Redis publishes a port: code in the test sandbox can reach every port of
+  # the Docker host, and nobody else needs them. For maintenance: docker compose exec postgres psql ...
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      POSTGRES_USER: proofloop
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_DB: proofloop
+    volumes: ["postgres_data:/var/lib/postgresql/data"]
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U proofloop -d proofloop"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?}
+    # The password is read from the container's environment, not from the command line. noeviction:
+    # BullMQ loses jobs when Redis evicts keys.
+    # The image's entrypoint then drops root.
+    command: ["sh", "-c", "printf 'requirepass %s\\nappendonly yes\\nmaxmemory-policy noeviction\\n' \"$$REDISCLI_AUTH\" | exec docker-entrypoint.sh redis-server -"]
+    volumes: ["redis_data:/data"]
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  migrate:
+    <<: *hardening
+    build: { context: ., target: migrate }
+    restart: "no"
+    environment:
+      DATABASE_URL: postgresql://proofloop:${POSTGRES_PASSWORD:?}@postgres:5432/proofloop?schema=public
+    tmpfs: ["/tmp"]
+    networks: [data]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    <<: *hardening
+    build: { context: ., target: api }
+    environment:
+      <<: *server-environment
+      PORT: "4000"
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET (at least 32 random characters)}
+      SESSION_EXPIRATION: ${SESSION_EXPIRATION:-7d}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      # The web container is the first proxy; add one for every further proxy (e.g. TLS) in front of it.
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-1}
+      AI_PROVIDER: ${AI_PROVIDER:-openai}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_BASE_URL: ${AI_BASE_URL:-}
+      AI_MODEL: ${AI_MODEL:-}
+      AI_GENERATION_RATE_LIMIT: ${AI_GENERATION_RATE_LIMIT:-20}
+    tmpfs: ["/tmp"]
+    volumes: ["evidence:/data/evidence"]
+    networks: [data, web]
+    stop_grace_period: 20s
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+
+  web:
+    <<: *hardening
+    build: { context: ., target: web }
+    ports: ["${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8080}:8080"]
+    tmpfs: ["/tmp"]
+    networks: [web]
+    depends_on:
+      api: { condition: service_healthy }
+
+  # Opt-in, because the Docker socket gives this container root access to its Docker host.
+  worker:
+    <<: *hardening
+    profiles: [automation]
+    build: { context: ., target: worker }
+    environment:
+      <<: *server-environment
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
+      WORKER_MAINTENANCE_INTERVAL_MS: ${WORKER_MAINTENANCE_INTERVAL_MS:-30000}
+      RUN_TIMEOUT_MS: ${RUN_TIMEOUT_MS:-1200000}
+      IMAGE_PULL_TIMEOUT_MS: ${IMAGE_PULL_TIMEOUT_MS:-900000}
+      SANDBOX_MEMORY: ${SANDBOX_MEMORY:-4g}
+      SANDBOX_CPUS: ${SANDBOX_CPUS:-2}
+      # An existing Docker network with egress filtering. Empty = a plain bridge without filtering.
+      SANDBOX_NETWORK: ${SANDBOX_NETWORK:-}
+      REPOSITORY_ALLOWED_HOSTS: ${REPOSITORY_ALLOWED_HOSTS:-}
+    # Group that owns /var/run/docker.sock on the host: stat -c %g /var/run/docker.sock
+    group_add: ["${DOCKER_GID:-999}"]
+    # Repositories are cloned here before they are copied into the sandbox.
+    tmpfs: ["/tmp:size=2g,mode=1777"]
+    volumes:
+      - evidence:/data/evidence
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [data, web]
+    stop_grace_period: 40s
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+
+networks:
+  data:
+    internal: true # no route to the internet
+  web: {}
+
+volumes:
+  postgres_data: {}
+  redis_data: {}
+  evidence: {}

@@ -4,6 +4,7 @@ import { ThemeProvider } from '@/contexts/ThemeContext';
 import { AuthProvider } from '@/contexts/AuthProvider';
 import AppLayout from '@/components/layout/AppLayout';
 import ProtectedRoute from '@/components/layout/ProtectedRoute';
+import ErrorBoundary from '@/components/layout/ErrorBoundary';
 import GuestRoute from '@/components/layout/GuestRoute';
 import PageLoader from '@/components/layout/PageLoader';
 import { navigation } from '@/config/navigation';
@@ -75,69 +76,73 @@ export default function App() {
     <ThemeProvider defaultTheme="dark">
       <AuthProvider>
         <BrowserRouter>
-          {/* Covers guest pages; AppLayout has its own Suspense so the shell stays visible. */}
-          <Suspense fallback={<PageLoader />}>
-            <Routes>
-              {/* Guest-only routes */}
-              <Route element={<GuestRoute />}>
-                <Route path="/login" element={<LoginPage />} />
-                <Route path="/register" element={<RegisterPage />} />
-                <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-                <Route path="/reset-password" element={<ResetPasswordPage />} />
-                <Route path="/accept-invite" element={<AcceptInvitePage />} />
-              </Route>
-
-              {/* Protected routes inside the AppLayout shell */}
-              <Route element={<ProtectedRoute />}>
-                <Route element={<AppLayout />}>
-                  <Route index element={<DashboardPage />} />
-                  <Route path="projects/:projectId" element={<ProjectDetailPage />} />
-                  <Route path="projects/:projectId/traceability" element={<TraceabilityMatrixPage />} />
-                  <Route path="projects/:projectId/risks" element={<ProjectRisksPage />} />
-                  <Route path="modules/:moduleId/requirements" element={<RequirementsPage />} />
-                  <Route path="risks" element={<GlobalRisksPage />} />
-                  <Route path="projects/:projectId/test-cases" element={<ProjectTestCasesPage />} />
-                  <Route path="test-cases" element={<GlobalTestCasesPage />} />
-                  <Route path="test-cases/:testCaseId" element={<TestCaseDetailPage />} />
-                  <Route path="projects/:projectId/automation" element={<ProjectAutomationPage />} />
-                  <Route path="automation" element={<GlobalAutomationPage />} />
-                  <Route path="projects/:projectId/api-collections" element={<ProjectApiCollectionsPage />} />
-                  <Route path="api-collections" element={<GlobalApiCollectionsPage />} />
-                  <Route path="api-collections/:collectionId" element={<ApiCollectionDetailPage />} />
-                  <Route path="projects/:projectId/defects" element={<ProjectDefectsPage />} />
-                  <Route path="defects" element={<GlobalDefectsPage />} />
-                  <Route path="settings" element={<OrganizationSettingsPage />} />
-                  <Route path="projects/:projectId/reports" element={<ProjectReportsPage />} />
-                  <Route path="reports" element={<GlobalReportsPage />} />
-                  <Route path="projects/:projectId/integrations" element={<ProjectIntegrationsPage />} />
-                  <Route path="integrations" element={<GlobalIntegrationsPage />} />
-                  <Route path="projects/:projectId/test-cycles" element={<ProjectTestCyclesPage />} />
-                  <Route path="test-cycles" element={<GlobalTestCyclesPage />} />
-                  <Route path="regression" element={<GlobalRegressionPage />} />
-                  <Route path="projects/:projectId/regression" element={<ProjectRegressionPage />} />
-                  <Route path="test-cycles/:cycleId" element={<TestCycleDetailPage />} />
-                  <Route path="requirements" element={<RequirementIntelligencePage />} />
-                  <Route path="ai-brain" element={<AiQaBrainPage />} />
-                  <Route path="projects/:projectId/ai-brain" element={<AiQaBrainPage />} />
-                  <Route path="releases" element={<GlobalQualityGatePage />} />
-                  <Route path="projects/:projectId/releases" element={<ProjectQualityGatePage />} />
-                  <Route path="projects/:projectId/quality-gate" element={<ProjectQualityGatePage />} />
-                  <Route path="root-cause" element={<RootCauseAnalyzerPage />} />
-                  <Route path="projects/:projectId/root-cause" element={<RootCauseAnalyzerPage />} />
-                  <Route path="evidence" element={<EvidenceExplorerPage />} />
-                  <Route path="projects/:projectId/evidence" element={<EvidenceExplorerPage />} />
-                  <Route path="database" element={<DatabaseSentinelPage />} />
-                  <Route path="projects/:projectId/database" element={<DatabaseSentinelPage />} />
-                  {navigation
-                    .filter((item) => !IMPLEMENTED_NAV_PATHS.has(item.path))
-                    .map((item) => (
-                      <Route key={item.path} path={item.path.slice(1)} element={<ModulePage item={item} />} />
-                    ))}
-                  <Route path="*" element={<NotFoundPage />} />
+          {/* These two cover guest pages; AppLayout has its own, so the shell stays visible. */}
+          <ErrorBoundary>
+            <Suspense fallback={<PageLoader />}>
+              <Routes>
+                {/* Guest-only routes */}
+                <Route element={<GuestRoute />}>
+                  <Route path="/login" element={<LoginPage />} />
+                  <Route path="/register" element={<RegisterPage />} />
+                  <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+                  <Route path="/reset-password" element={<ResetPasswordPage />} />
                 </Route>
-              </Route>
-            </Routes>
-          </Suspense>
+
+                {/* Open to signed-in users too: the page tells them to sign out first. */}
+                <Route path="/accept-invite" element={<AcceptInvitePage />} />
+
+                {/* Protected routes inside the AppLayout shell */}
+                <Route element={<ProtectedRoute />}>
+                  <Route element={<AppLayout />}>
+                    <Route index element={<DashboardPage />} />
+                    <Route path="projects/:projectId" element={<ProjectDetailPage />} />
+                    <Route path="projects/:projectId/traceability" element={<TraceabilityMatrixPage />} />
+                    <Route path="projects/:projectId/risks" element={<ProjectRisksPage />} />
+                    <Route path="modules/:moduleId/requirements" element={<RequirementsPage />} />
+                    <Route path="risks" element={<GlobalRisksPage />} />
+                    <Route path="projects/:projectId/test-cases" element={<ProjectTestCasesPage />} />
+                    <Route path="test-cases" element={<GlobalTestCasesPage />} />
+                    <Route path="test-cases/:testCaseId" element={<TestCaseDetailPage />} />
+                    <Route path="projects/:projectId/automation" element={<ProjectAutomationPage />} />
+                    <Route path="automation" element={<GlobalAutomationPage />} />
+                    <Route path="projects/:projectId/api-collections" element={<ProjectApiCollectionsPage />} />
+                    <Route path="api-collections" element={<GlobalApiCollectionsPage />} />
+                    <Route path="api-collections/:collectionId" element={<ApiCollectionDetailPage />} />
+                    <Route path="projects/:projectId/defects" element={<ProjectDefectsPage />} />
+                    <Route path="defects" element={<GlobalDefectsPage />} />
+                    <Route path="settings" element={<OrganizationSettingsPage />} />
+                    <Route path="projects/:projectId/reports" element={<ProjectReportsPage />} />
+                    <Route path="reports" element={<GlobalReportsPage />} />
+                    <Route path="projects/:projectId/integrations" element={<ProjectIntegrationsPage />} />
+                    <Route path="integrations" element={<GlobalIntegrationsPage />} />
+                    <Route path="projects/:projectId/test-cycles" element={<ProjectTestCyclesPage />} />
+                    <Route path="test-cycles" element={<GlobalTestCyclesPage />} />
+                    <Route path="regression" element={<GlobalRegressionPage />} />
+                    <Route path="projects/:projectId/regression" element={<ProjectRegressionPage />} />
+                    <Route path="test-cycles/:cycleId" element={<TestCycleDetailPage />} />
+                    <Route path="requirements" element={<RequirementIntelligencePage />} />
+                    <Route path="ai-brain" element={<AiQaBrainPage />} />
+                    <Route path="projects/:projectId/ai-brain" element={<AiQaBrainPage />} />
+                    <Route path="releases" element={<GlobalQualityGatePage />} />
+                    <Route path="projects/:projectId/releases" element={<ProjectQualityGatePage />} />
+                    <Route path="projects/:projectId/quality-gate" element={<ProjectQualityGatePage />} />
+                    <Route path="root-cause" element={<RootCauseAnalyzerPage />} />
+                    <Route path="projects/:projectId/root-cause" element={<RootCauseAnalyzerPage />} />
+                    <Route path="evidence" element={<EvidenceExplorerPage />} />
+                    <Route path="projects/:projectId/evidence" element={<EvidenceExplorerPage />} />
+                    <Route path="database" element={<DatabaseSentinelPage />} />
+                    <Route path="projects/:projectId/database" element={<DatabaseSentinelPage />} />
+                    {navigation
+                      .filter((item) => !IMPLEMENTED_NAV_PATHS.has(item.path))
+                      .map((item) => (
+                        <Route key={item.path} path={item.path.slice(1)} element={<ModulePage item={item} />} />
+                      ))}
+                    <Route path="*" element={<NotFoundPage />} />
+                  </Route>
+                </Route>
+              </Routes>
+            </Suspense>
+          </ErrorBoundary>
         </BrowserRouter>
       </AuthProvider>
     </ThemeProvider>

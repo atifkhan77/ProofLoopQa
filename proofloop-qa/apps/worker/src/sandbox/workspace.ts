@@ -28,7 +28,8 @@ export default defineConfig({
   use: {
     baseURL: process.env.BASE_URL || undefined,
     screenshot: 'only-on-failure',
-    trace: 'off',
+    trace: 'retain-on-failure',
+    video: 'retain-on-failure',
   },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
 });

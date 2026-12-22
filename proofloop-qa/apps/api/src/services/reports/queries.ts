@@ -1,10 +1,17 @@
 import { Prisma } from '@proofloop/prisma';
 import { prisma } from '../../db';
 import { AGE_BUCKETS, createdAtRange } from '../defects/ageing';
+import { loadRisksForAnalysis } from '../risks/risk.service';
+import type { AnalysedRisk } from '../risks/summary';
 import type { TestCaseRow } from './automation';
-import type { RequirementRow } from './coverage';
+import type { CoverageCounts, RequirementRow } from './coverage';
 import type { ActiveDefectRow, DefectFlow } from './defects';
-import type { ExecutionRow, Source } from './execution';
+import type { ExecutionRow, LatestCounts, Source } from './execution';
+
+/** Lists longer than this are cut and marked as cut. Counts and rates are computed by the database over all rows. */
+export const ROW_LIMIT = 5000;
+/** Test cycles offered as a filter, newest first. */
+const CYCLE_LIMIT = 200;
 
 export interface Scope {
   projectId: string;
@@ -95,34 +102,61 @@ export async function loadExecutions(scope: Scope, bounds: readonly Date[]): Pro
   return rows.flat();
 }
 
-/** Every requirement with its test cases, their latest conclusive result in the window, and active critical defects. */
+/** Latest manual result of each test case in the window, the rule of the release gate (quality-gate/snapshot.ts). */
+const latestResults = ({ projectId, testCycleId }: Scope, window: Window) => Prisma.sql`
+  SELECT DISTINCT ON (e."testCaseId") e."testCaseId", e."status"
+  FROM "TestExecution" e
+  JOIN "TestCycle" c ON c."id" = e."testCycleId"
+  WHERE c."projectId" = ${projectId} AND e."status" <> 'PENDING' AND ${within(RESULT_AT, window)}
+    ${testCycleId ? Prisma.sql`AND c."id" = ${testCycleId}` : Prisma.empty}
+  ORDER BY e."testCaseId", ${RESULT_AT} DESC, e."id"`;
+
+export async function loadLatestCounts(scope: Scope, window: Window): Promise<LatestCounts> {
+  const [counts] = await prisma.$queryRaw<LatestCounts[]>`
+    SELECT
+      (COUNT(*) FILTER (WHERE l."status" = 'PASSED'))::int AS "passed",
+      (COUNT(*) FILTER (WHERE l."status" = 'FAILED'))::int AS "failed",
+      (COUNT(*) FILTER (WHERE l."status" = 'BLOCKED'))::int AS "blocked",
+      (COUNT(*) FILTER (WHERE l."status" = 'SKIPPED'))::int AS "skipped"
+    FROM (${latestResults(scope, window)}) l
+    JOIN "TestCase" tc ON tc."id" = l."testCaseId"
+    LEFT JOIN "Requirement" r ON r."id" = tc."requirementId"
+    WHERE TRUE ${inModule(scope)}`;
+  return counts;
+}
+
+/** Every requirement with its test cases, their latest result in the window, and active critical defects. */
+const requirementRows = (scope: Scope, window: Window) => Prisma.sql`
+  SELECT r."id", r."reqId", r."title", r."priority", m."name" AS "moduleName",
+    COUNT(tc."id")::int AS "testCaseCount",
+    (COUNT(*) FILTER (WHERE l."status" IN ('PASSED', 'FAILED')))::int AS "executedCaseCount",
+    (COUNT(*) FILTER (WHERE l."status" = 'PASSED'))::int AS "passedCaseCount",
+    COALESCE(SUM(d."count"), 0)::int AS "criticalBugsCount"
+  FROM "Requirement" r
+  JOIN "Module" m ON m."id" = r."moduleId"
+  LEFT JOIN "TestCase" tc ON tc."requirementId" = r."id"
+  LEFT JOIN (${latestResults(scope, window)}) l ON l."testCaseId" = tc."id"
+  LEFT JOIN (
+    SELECT "testCaseId", COUNT(*) AS "count" FROM "Defect"
+    WHERE "projectId" = ${scope.projectId} AND "severity" = 'CRITICAL' AND "status" <> 'CLOSED' AND "testCaseId" IS NOT NULL
+    GROUP BY "testCaseId"
+  ) d ON d."testCaseId" = tc."id"
+  WHERE r."projectId" = ${scope.projectId} ${inModule(scope)}
+  GROUP BY r."id", m."name"`;
+
 export const loadRequirements = (scope: Scope, window: Window): Promise<RequirementRow[]> =>
-  prisma.$queryRaw<RequirementRow[]>`
-    WITH latest AS (
-      SELECT DISTINCT ON (e."testCaseId") e."testCaseId", e."status"
-      FROM "TestExecution" e
-      JOIN "TestCycle" c ON c."id" = e."testCycleId"
-      WHERE c."projectId" = ${scope.projectId} AND e."status" <> 'PENDING' AND ${within(RESULT_AT, window)}
-        ${scope.testCycleId ? Prisma.sql`AND c."id" = ${scope.testCycleId}` : Prisma.empty}
-      ORDER BY e."testCaseId", ${RESULT_AT} DESC, e."id"
-    ), critical AS (
-      SELECT "testCaseId", COUNT(*) AS "count" FROM "Defect"
-      WHERE "projectId" = ${scope.projectId} AND "severity" = 'CRITICAL' AND "status" <> 'CLOSED' AND "testCaseId" IS NOT NULL
-      GROUP BY "testCaseId"
-    )
-    SELECT r."id", r."reqId", r."title", r."priority", m."name" AS "moduleName",
-      COUNT(tc."id")::int AS "testCaseCount",
-      (COUNT(*) FILTER (WHERE l."status" IN ('PASSED', 'FAILED')))::int AS "executedCaseCount",
-      (COUNT(*) FILTER (WHERE l."status" = 'PASSED'))::int AS "passedCaseCount",
-      COALESCE(SUM(d."count"), 0)::int AS "criticalBugsCount"
-    FROM "Requirement" r
-    JOIN "Module" m ON m."id" = r."moduleId"
-    LEFT JOIN "TestCase" tc ON tc."requirementId" = r."id"
-    LEFT JOIN latest l ON l."testCaseId" = tc."id"
-    LEFT JOIN critical d ON d."testCaseId" = tc."id"
-    WHERE r."projectId" = ${scope.projectId} ${inModule(scope)}
-    GROUP BY r."id", m."name"
-    ORDER BY m."name", r."reqId"`;
+  prisma.$queryRaw<RequirementRow[]>`${requirementRows(scope, window)} ORDER BY m."name", r."reqId", r."id" LIMIT ${ROW_LIMIT}::int`;
+
+export async function loadCoverageCounts(scope: Scope, window: Window): Promise<CoverageCounts> {
+  const [counts] = await prisma.$queryRaw<CoverageCounts[]>`
+    SELECT COUNT(*)::int AS "total",
+      (COUNT(*) FILTER (WHERE q."testCaseCount" > 0))::int AS "linked",
+      (COUNT(*) FILTER (WHERE q."executedCaseCount" > 0))::int AS "executed",
+      (COUNT(*) FILTER (WHERE q."executedCaseCount" > 0 AND q."passedCaseCount" = q."executedCaseCount"))::int AS "passing",
+      (COUNT(*) FILTER (WHERE q."testCaseCount" > 0 AND q."criticalBugsCount" = 0))::int AS "covered"
+    FROM (${requirementRows(scope, window)}) q`;
+  return counts;
+}
 
 /** Age boundaries, oldest first. createdAtRange excludes its start; one millisecond is the column's resolution. */
 const ageBounds = (now: Date) =>
@@ -174,9 +208,20 @@ export const loadModules = (projectId: string) =>
     orderBy: { name: 'asc' },
   });
 
-export const loadTestCycles = (projectId: string) =>
-  prisma.testCycle.findMany({
-    where: { projectId },
-    select: { id: true, cycleId: true, name: true, status: true },
-    orderBy: { createdAt: 'desc' },
-  });
+const cycleFields = { id: true, cycleId: true, name: true, status: true } as const;
+
+export async function loadTestCycles(projectId: string) {
+  const cycles = await prisma.testCycle.findMany({ where: { projectId }, select: cycleFields, orderBy: { createdAt: 'desc' }, take: CYCLE_LIMIT + 1 });
+  return { cycles: cycles.slice(0, CYCLE_LIMIT), isTruncated: cycles.length > CYCLE_LIMIT };
+}
+
+export const findTestCycle = (projectId: string, id: string) => prisma.testCycle.findFirst({ where: { id, projectId }, select: cycleFields });
+
+export const countActiveCycles = (projectId: string) =>
+  prisma.testCycle.count({ where: { projectId, status: { in: ['PLANNED', 'IN_PROGRESS'] } } });
+
+/** Null when the register is too large to rank here: a ranking of a part would be wrong without saying so. */
+export async function loadRisks({ projectId }: Scope): Promise<AnalysedRisk[] | null> {
+  const count = await prisma.risk.count({ where: { requirement: { projectId } } });
+  return count > ROW_LIMIT ? null : loadRisksForAnalysis(projectId);
+}

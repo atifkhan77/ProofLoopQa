@@ -1,3 +1,4 @@
+import { percent } from '../../utils/percent';
 import type { ScoredTestCase } from './score';
 
 /** Lower bound of the HIGH band in services/risks/scoring.calculateRiskLevel. */
@@ -35,8 +36,7 @@ export interface Selection {
 
 const coverage = (requirements: readonly RequirementRisk[], coveredIds: ReadonlySet<string>): CoverageCount => {
   const covered = requirements.filter(({ id }) => coveredIds.has(id)).length;
-  // Rounded down: 100% must mean all of them.
-  return { total: requirements.length, covered, percent: requirements.length === 0 ? null : Math.floor((covered / requirements.length) * 100) };
+  return { total: requirements.length, covered, percent: percent(covered, requirements.length) };
 };
 
 const byRisk = (a: RequirementRisk, b: RequirementRisk) =>

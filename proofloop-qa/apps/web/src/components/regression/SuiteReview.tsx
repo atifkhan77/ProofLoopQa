@@ -57,7 +57,9 @@ export default function SuiteReview({ projectId, proposal, canCreate }: SuiteRev
             {chosen.size} of {proposal.totalTestCases} test cases selected. {describeCoverage(reviewCoverage(proposal, chosen))}
           </p>
           <p className="text-xs text-sidebar-foreground">
-            Scores go up to {proposal.maxScore}. {proposal.neverRunCount} test case{proposal.neverRunCount === 1 ? ' has' : 's have'} never been run; they are not counted as passing.
+            Scores go up to {proposal.maxScore}.
+            {proposal.neverRunCount > 0 &&
+              ` ${proposal.neverRunCount} test case${proposal.neverRunCount === 1 ? ' has' : 's have'} never been run and ${proposal.neverRunCount === 1 ? 'is' : 'are'} not counted as passing.`}
           </p>
           <Uncovered title="High-risk requirements without a test case" requirements={coverage.withoutTestCase} />
           <Uncovered title="High-risk requirements left out by the proposed budget" requirements={coverage.overBudget} />

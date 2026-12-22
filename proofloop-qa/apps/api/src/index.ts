@@ -5,6 +5,9 @@ import compression from 'compression';
 import cors from 'cors';
 import helmet from 'helmet';
 import { prisma } from './db';
+import { installGracefulShutdown, isShuttingDown } from './lib/lifecycle';
+import { executionQueue } from './lib/queue';
+import { requestId } from './middlewares/request-id';
 import authRoutes from './routes/auth.routes';
 import projectRoutes from './routes/project.routes';
 import moduleRoutes from './routes/module.routes';
@@ -33,9 +36,12 @@ import rootCauseRoutes from './routes/root-cause.routes';
 const app = express();
 
 app.disable('x-powered-by');
+// Client IPs (rate limits) come from X-Forwarded-For only behind this many trusted proxies.
+app.set('trust proxy', config.trustProxy);
+app.use(requestId);
 app.use(helmet());
 // Only the web app's origin(s); requests without an Origin header (curl, server-to-server) are unaffected.
-app.use(cors({ origin: config.corsOrigins, exposedHeaders: ['X-Total-Count'] }));
+app.use(cors({ origin: config.corsOrigins, exposedHeaders: ['X-Total-Count', 'X-Request-Id'] }));
 // gzip/brotli-negotiated responses > 1 KB (JSON lists shrink ~85-90%, PERF-03).
 app.use(compression({ threshold: 1024 }));
 app.use(express.json({ limit: '1mb' }));
@@ -65,6 +71,26 @@ app.use('/api', invitationRoutes); // defines /organization/invitations and /inv
 app.use('/api', apiTokenRoutes); // defines /organization/api-tokens
 app.use('/api', rootCauseRoutes); // defines /defects/:id/root-cause and /automation/executions/:id/root-cause
 
+// Liveness: the process answers. Says nothing about the database, so an outage there causes no restarts.
+app.get('/api/live', (_req, res) => {
+  res.json({ status: 'ok' });
+});
+
+// Readiness: this instance may receive traffic.
+app.get('/api/ready', async (_req, res) => {
+  if (isShuttingDown()) {
+    res.status(503).json({ status: 'shutting_down' });
+    return;
+  }
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    res.json({ status: 'ready' });
+  } catch (err) {
+    console.error('[ready] database check failed:', (err as Error).message);
+    res.status(503).json({ status: 'not_ready' });
+  }
+});
+
 app.get('/api/health', async (_req, res) => {
   try {
     await prisma.$queryRaw`SELECT 1`;
@@ -89,11 +115,18 @@ app.use((err: unknown, _req: express.Request, res: express.Response, next: expre
   } else if (status >= 400 && status < 500) {
     res.status(status).json({ error: 'Invalid request' });
   } else {
-    console.error(err);
+    console.error(`[request ${res.getHeader('X-Request-Id')}]`, err);
     res.status(500).json({ error: 'Internal server error' });
   }
 });
 
-app.listen(config.port, () => {
+const server = app.listen(config.port, () => {
   console.log(`PROOFLOOP API listening on http://localhost:${config.port}`);
+});
+
+installGracefulShutdown(server, {
+  cleanUp: async () => {
+    await executionQueue.close();
+    await prisma.$disconnect();
+  },
 });

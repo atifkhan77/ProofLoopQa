@@ -1,6 +1,6 @@
-export type StatusCounts = Readonly<Record<string, number>>;
+import { percent } from '../../utils/percent';
 
-const percent = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 100) : 0);
+export type StatusCounts = Readonly<Record<string, number>>;
 
 /**
  * passRate = passed / all test cases of the cycle, so it only reaches 100 when everything ran.
@@ -21,9 +21,9 @@ export function cycleStats(counts: StatusCounts) {
     pendingCount: of('PENDING'),
     blockedCount: of('BLOCKED'),
     executedCount,
-    passRate: percent(passedCount, totalCount),
-    progress: percent(executedCount, totalCount),
-    executedPassRate: conclusive > 0 ? percent(passedCount, conclusive) : null,
+    passRate: percent(passedCount, totalCount) ?? 0,
+    progress: percent(executedCount, totalCount) ?? 0,
+    executedPassRate: percent(passedCount, conclusive),
   };
 }
 

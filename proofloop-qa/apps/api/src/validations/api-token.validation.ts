@@ -6,7 +6,7 @@ export const createApiTokenSchema = z.object({
   role: roleField,
   /** null or omitted: the token does not expire. */
   expiresInDays: z
-    .number({ invalid_type_error: 'Expiry must be a number of days' })
+    .number({ error: 'Expiry must be a number of days' })
     .int('Expiry must be a whole number of days')
     .min(1, 'Expiry must be at least 1 day')
     .max(365, 'Expiry must be at most 365 days')

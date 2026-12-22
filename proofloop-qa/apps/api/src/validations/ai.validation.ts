@@ -16,9 +16,9 @@ export const draftSchema = z.object({
   title: requiredText(200, 'Title is required'),
   description: text(4000).default(''),
   preconditions: text(2000).default(''),
-  technique: z.enum(TECHNIQUES, { errorMap: () => ({ message: 'Invalid technique' }) }),
-  priority: z.enum(PRIORITIES, { errorMap: () => ({ message: 'Invalid priority' }) }),
-  testType: z.enum(TEST_TYPES, { errorMap: () => ({ message: 'Invalid test type' }) }),
+  technique: z.enum(TECHNIQUES, { error: 'Invalid technique' }),
+  priority: z.enum(PRIORITIES, { error: 'Invalid priority' }),
+  testType: z.enum(TEST_TYPES, { error: 'Invalid test type' }),
   steps: z
     .array(
       z.object({
@@ -32,16 +32,16 @@ export const draftSchema = z.object({
 
 export const generateTestCasesSchema = z.object({
   requirementId: z
-    .string({ required_error: 'requirementId is required', invalid_type_error: 'requirementId must be a string' })
+    .string({ error: (issue) => (issue.input === undefined ? 'requirementId is required' : 'requirementId must be a string') })
     .trim()
     .min(1, 'requirementId is required'),
-  autoSave: z.boolean({ invalid_type_error: 'autoSave must be true or false' }).default(false),
+  autoSave: z.boolean({ error: 'autoSave must be true or false' }).default(false),
 });
 
 export const saveDraftsSchema = z.object({
-  source: z.enum(['AI', 'TEMPLATE'], { errorMap: () => ({ message: 'Invalid source' }) }),
+  source: z.enum(['AI', 'TEMPLATE'], { error: 'Invalid source' }),
   drafts: z
-    .array(draftSchema, { required_error: 'Select at least one draft' })
+    .array(draftSchema, { error: 'Select at least one draft' })
     .min(1, 'Select at least one draft')
     .max(MAX_DRAFTS, `At most ${MAX_DRAFTS} drafts can be saved at once`),
 });

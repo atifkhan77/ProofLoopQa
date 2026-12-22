@@ -33,6 +33,16 @@ export function diffFields<T extends Record<string, unknown>>(before: T, after: 
   return changes;
 }
 
+/** Redacted details, plus the API token used, so that automated changes can be told apart from the owner's own. */
+export function auditDetails(user: AuthUser, details?: Record<string, unknown>): Prisma.InputJsonValue | undefined {
+  if (!details && !user.apiTokenId) return undefined;
+  // Added after redaction: this is the token's database ID, not the credential.
+  return {
+    ...(redactDetails(details ?? {}) as Prisma.InputJsonObject),
+    ...(user.apiTokenId ? { viaApiTokenId: user.apiTokenId } : {}),
+  };
+}
+
 /**
  * Appends to the audit trail. Pass the transaction client so that the entry is written if, and
  * only if, the change itself is committed.
@@ -50,7 +60,7 @@ export async function recordAudit(
       projectId: entry.projectId ?? null,
       organizationId: user.organizationId,
       userId: user.id,
-      details: entry.details ? (redactDetails(entry.details) as Prisma.InputJsonValue) : undefined,
+      details: auditDetails(user, entry.details),
     },
   });
 }

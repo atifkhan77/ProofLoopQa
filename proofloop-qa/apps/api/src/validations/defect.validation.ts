@@ -4,8 +4,8 @@ import { AGE_BUCKET_KEYS } from '../services/defects/ageing';
 export const DEFECT_SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] as const;
 export const DEFECT_STATUSES = ['OPEN', 'IN_PROGRESS', 'IN_REVIEW', 'CLOSED'] as const;
 
-const severity = z.enum(DEFECT_SEVERITIES, { errorMap: () => ({ message: 'Invalid severity' }) });
-const status = z.enum(DEFECT_STATUSES, { errorMap: () => ({ message: 'Invalid status' }) });
+const severity = z.enum(DEFECT_SEVERITIES, { error: 'Invalid severity' });
+const status = z.enum(DEFECT_STATUSES, { error: 'Invalid status' });
 
 export const createDefectSchema = z.object({
   // Uppercase so BUG-001 and bug-001 collide on @@unique([projectId, bugId]) (cf. DATA-04).
@@ -34,7 +34,7 @@ export const updateDefectSchema = z.object({
 });
 
 /** "OPEN,IN_PROGRESS" as an array; every item must be a known value. */
-const listOf = <T extends z.ZodTypeAny>(item: T) =>
+const listOf = <T extends z.ZodType<unknown, string>>(item: T) =>
   z
     .string()
     .transform((value) => value.split(','))
@@ -50,7 +50,7 @@ const defectFilters = {
   assigneeId: filterId.optional(),
   reporterId: filterId.optional(),
   testCaseId: filterId.optional(),
-  age: z.enum(AGE_BUCKET_KEYS, { errorMap: () => ({ message: 'Invalid age' }) }).optional(),
+  age: z.enum(AGE_BUCKET_KEYS, { error: 'Invalid age' }).optional(),
 };
 
 /** GET /projects/:id/defects query (PERF-03). limit omitted = full list. */

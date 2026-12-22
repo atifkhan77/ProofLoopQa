@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { ZodError, type ZodType, type ZodTypeDef } from 'zod';
+import { ZodError, type ZodType } from 'zod';
 import { buildProviderRequest, readCompletionText, readLlmConfig, type LlmConfig, type LlmMessages, type LlmProvider } from './ai/provider';
 
 export interface LlmTextRequest extends LlmMessages {
@@ -9,7 +9,7 @@ export interface LlmTextRequest extends LlmMessages {
 
 export interface LlmJsonRequest<T> extends LlmTextRequest {
   /** Output is untrusted: it is only returned when it matches this schema. */
-  schema: ZodType<T, ZodTypeDef, unknown>;
+  schema: ZodType<T>;
 }
 
 export interface LlmJsonResult<T> {

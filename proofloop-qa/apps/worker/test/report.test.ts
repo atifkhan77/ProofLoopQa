@@ -33,6 +33,11 @@ describe('collectResults', () => {
     expect(reportErrors({ errors: [{ message }] }, createSecretMasker(['hunter22']))[0]).not.toContain('hunt');
   });
 
+  it('reportErrors_withEmojiAtTheLengthLimit_dropsItWhole', () => {
+    const message = `${'x'.repeat(1_999)}😀`;
+    expect(reportErrors({ errors: [{ message }] }, noSecrets)).toEqual(['x'.repeat(1_999)]);
+  });
+
   it.each([['missing', null], ['truncated', '{"suites": ['], ['notAnObject', '3']])('parseReport_%s_returnsNull', (_name, content) => {
     expect(parseReport(content === null ? null : Buffer.from(content))).toBeNull();
   });

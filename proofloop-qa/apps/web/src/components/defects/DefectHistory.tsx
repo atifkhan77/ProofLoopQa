@@ -14,6 +14,7 @@ const ACTION_LABELS: Record<string, string> = {
   'defect.comment_added': 'added a comment',
   'defect.comment_edited': 'edited a comment',
   'defect.comment_deleted': 'deleted a comment',
+  'defect.root_cause_analysed': 'analysed the root cause',
   'defect.jira_linked': 'linked a Jira issue',
   'defect.jira_status_pulled': 'pulled the status from Jira',
 };

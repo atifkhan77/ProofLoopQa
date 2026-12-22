@@ -19,9 +19,9 @@ const testStepSchema = z.object({
   expectedResult: longText('Expected result').min(1, 'Expected result is required'),
 });
 
-const priority = z.enum(TEST_CASE_PRIORITIES, { errorMap: () => ({ message: 'Invalid priority' }) });
-const testType = z.enum(TEST_TYPES, { errorMap: () => ({ message: 'Invalid test type' }) });
-const automationStatus = z.enum(AUTOMATION_STATUSES, { errorMap: () => ({ message: 'Invalid automation status' }) });
+const priority = z.enum(TEST_CASE_PRIORITIES, { error: 'Invalid priority' });
+const testType = z.enum(TEST_TYPES, { error: 'Invalid test type' });
+const automationStatus = z.enum(AUTOMATION_STATUSES, { error: 'Invalid automation status' });
 
 // Lowercased so "Smoke" and "smoke" are one tag. No ";" or ",": they separate tags in CSV files and in the UI.
 const tagSchema = z
@@ -67,7 +67,7 @@ export const updateTestCaseSchema = createTestCaseSchema
   .extend({
     // The version the client edited; a different stored value means someone else saved first.
     updatedAt: z
-      .string({ required_error: 'updatedAt of the edited version is required' })
+      .string({ error: 'updatedAt of the edited version is required' })
       .datetime({ message: 'updatedAt must be an ISO date' })
       .transform((value) => new Date(value)),
   });

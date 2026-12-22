@@ -62,12 +62,15 @@ async function countByRank(field: 'severity' | 'status', where: Prisma.DefectWhe
   return rows.sort((a, b) => (rank(a.value) < rank(b.value) ? -1 : 1));
 }
 
+/** A few KB per analysed defect; lists only need the summary in `rootCauseHypothesis`. */
+const listOmit = { rootCauseAnalysis: true } as const;
+
 async function findRanked(field: 'severity' | 'status', where: Prisma.DefectWhereInput, page: ListDefectsQuery) {
   const groups = await countByRank(field, where);
   if (page.order === 'desc') groups.reverse();
   const parts = await Promise.all(
     planRankedPage(groups, page.offset, page.limit).map(({ value, skip, take }) =>
-      prisma.defect.findMany({ where: { AND: [where, { [field]: value }] }, include: people, orderBy: newestFirst, skip, take }),
+      prisma.defect.findMany({ where: { AND: [where, { [field]: value }] }, include: people, omit: listOmit, orderBy: newestFirst, skip, take }),
     ),
   );
   return parts.flat();
@@ -83,6 +86,7 @@ export async function findDefects(projectId: string, page: ListDefectsQuery) {
       : prisma.defect.findMany({
           where,
           include: people,
+          omit: listOmit,
           orderBy: [{ [query.sort]: query.order }, { id: query.order }],
           skip: query.offset,
           take: query.limit,

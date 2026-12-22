@@ -16,6 +16,7 @@
     "infra:up": "docker compose up -d",
     "infra:down": "docker compose down",
     "db:generate": "prisma generate --schema=packages/prisma/schema.prisma",
+    "db:migrate": "prisma migrate deploy --schema=packages/prisma/schema.prisma",
     "db:push": "prisma db push --schema=packages/prisma/schema.prisma",
     "db:studio": "prisma studio --schema=packages/prisma/schema.prisma",
     "typecheck": "node scripts/check.mjs",
@@ -27,5 +28,9 @@
     "prisma": "^6.19.0",
     "prettier": "^3.2.0",
     "typescript": "^5.4.0"
+  },
+  "overrides": {
+    "deepmerge-ts": "^8.0.0",
+    "effect": "^3.22.1"
   }
 }

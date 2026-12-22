@@ -1,4 +1,5 @@
-import { percent, sum } from './numbers';
+import { percent } from '../../utils/percent';
+import { sum } from './numbers';
 import { addDays } from './period';
 
 export const SOURCES = ['manual', 'automation', 'apiCollection', 'apiAdhoc'] as const;
@@ -89,5 +90,16 @@ export function manualTimeline(rows: readonly ExecutionRow[], from: string) {
       return { date: addDays(from, row.day), ...totals };
     });
 }
+
+/** Test cases by their latest result in a period: the population of the overall pass rate. */
+export interface LatestCounts {
+  passed: number;
+  failed: number;
+  blocked: number;
+  skipped: number;
+}
+
+export const executedCases = (latest: LatestCounts): number => latest.passed + latest.failed + latest.blocked + latest.skipped;
+export const overallPassRate = (latest: LatestCounts): number | null => percent(latest.passed, executedCases(latest));
 
 export type ExecutionReport = ReturnType<typeof buildExecution>;

@@ -217,7 +217,7 @@ export function validateDrafts(drafts: readonly Draft[], context: ImportContext)
   for (const draft of drafts) {
     const found: ImportError[] = [];
     const parsed = importTestCaseSchema.safeParse(toInput(draft));
-    if (!parsed.success) found.push(...parsed.error.issues.map((issue) => locate(draft, issue.path, issue.message)));
+    if (!parsed.success) found.push(...parsed.error.issues.map((issue) => locate(draft, issue.path as Array<string | number>, issue.message)));
 
     const tcId = draft.cells.tcId.toUpperCase();
     if (tcId && lineOfId.has(tcId)) {

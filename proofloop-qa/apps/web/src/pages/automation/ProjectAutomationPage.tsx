@@ -182,6 +182,8 @@ export default function ProjectAutomationPage() {
           onClose={() => setIsEnvModalOpen(false)}
           environments={environments}
           onEnvironmentCreated={handleEnvironmentCreated}
+          onEnvironmentUpdated={(env) => setEnvironments((prev) => prev.map((e) => (e.id === env.id ? env : e)))}
+          onEnvironmentDeleted={(id) => setEnvironments((prev) => prev.filter((e) => e.id !== id))}
         />
       )}
 

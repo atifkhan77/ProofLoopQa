@@ -1,3 +1,4 @@
+import { API_ORIGIN } from './helpers/env';
 import { test, expect, request, type APIRequestContext } from '@playwright/test';
 import { prisma } from '@proofloop/prisma';
 
@@ -6,7 +7,7 @@ import { prisma } from '@proofloop/prisma';
  * Verifies that Tenant B cannot access, read, or modify resources belonging to Tenant A.
  */
 
-const API = 'http://localhost:4000/api/';
+const API = `${API_ORIGIN}/api/`;
 const runId = Date.now();
 const PASSWORD = 'Passw0rd!';
 
@@ -54,12 +55,16 @@ test.beforeAll(async () => {
   expect(pRes.status()).toBe(201);
   projAId = (await pRes.json()).id;
 
-  const rRes = await clientA.post(`projects/${projAId}/requirements`, {
+  const mRes = await clientA.post(`projects/${projAId}/modules`, { data: { name: 'Alpha Module' } });
+  expect(mRes.status()).toBe(201);
+
+  const rRes = await clientA.post(`modules/${(await mRes.json()).id}/requirements`, {
     data: {
       reqId: 'REQ-ALPHA-01',
       title: 'Top Secret Requirement',
       description: 'Proprietary data for Tenant A only',
       priority: 'HIGH',
+      businessCriticality: 'HIGH',
     },
   });
   expect(rRes.status()).toBe(201);
@@ -67,6 +72,7 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
+  await Promise.all([anon, clientA, clientB].map((ctx) => ctx?.dispose()));
   await prisma.organization.deleteMany({
     where: { id: { in: [userA?.organizationId, userB?.organizationId].filter(Boolean) } },
   });
@@ -97,6 +103,8 @@ test('Tenant B cannot create defect in Tenant A project', async () => {
 });
 
 test('Tenant B cannot access Tenant A requirement detail', async () => {
-  const res = await clientB.get(`projects/${projAId}/requirements/${reqAId}`);
+  // The owner's request proves that the URL exists: a wrong path would answer 404 to everyone.
+  expect((await clientA.get(`requirements/${reqAId}`)).status()).toBe(200);
+  const res = await clientB.get(`requirements/${reqAId}`);
   expect([403, 404]).toContain(res.status());
 });

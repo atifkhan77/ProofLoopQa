@@ -1,3 +1,4 @@
+import { API_ORIGIN } from './helpers/env';
 import { test, expect, request, type APIRequestContext } from '@playwright/test';
 import { prisma } from '@proofloop/prisma';
 
@@ -6,7 +7,7 @@ import { prisma } from '@proofloop/prisma';
  * Tests rejection of private IP addresses, cloud metadata endpoints, and non-http(s) protocols.
  */
 
-const API = 'http://localhost:4000/api/';
+const API = `${API_ORIGIN}/api/`;
 const runId = Date.now();
 const PASSWORD = 'Passw0rd!';
 
@@ -53,38 +54,33 @@ test.describe('SSRF Guard: Private Network Prevention', () => {
     await prisma.$disconnect();
   });
 
+  // Blocked addresses answer 403; an unsupported scheme is an invalid endpoint (400).
   const forbiddenEndpoints = [
-    'http://127.0.0.1:8080/admin',
-    'http://localhost:3000/secret',
-    'http://169.254.169.254/latest/meta-data/',
-    'http://10.0.0.1:9000/internal',
-    'http://172.16.0.1:8080/metrics',
-    'http://192.168.1.1/setup',
-    'file:///etc/passwd',
+    { target: 'http://127.0.0.1:8080/admin', status: 403, error: /^SSRF Blocked/ },
+    { target: 'http://localhost:3000/secret', status: 403, error: /^SSRF Blocked/ },
+    { target: 'http://169.254.169.254/latest/meta-data/', status: 403, error: /^SSRF Blocked/ },
+    { target: 'http://10.0.0.1:9000/internal', status: 403, error: /^SSRF Blocked/ },
+    { target: 'http://172.16.0.1:8080/metrics', status: 403, error: /^SSRF Blocked/ },
+    { target: 'http://192.168.1.1/setup', status: 403, error: /^SSRF Blocked/ },
+    { target: 'file:///etc/passwd', status: 400, error: /must use http or https/ },
   ];
 
-  for (const target of forbiddenEndpoints) {
+  for (const { target, status, error } of forbiddenEndpoints) {
     test(`rejects execution to forbidden endpoint: ${target}`, async () => {
-      // 1. Create request
-      const createRes = await admin.post(`projects/${projectId}/api-collections/${collectionId}/requests`, {
-        data: {
-          name: `SSRF Probe - ${target}`,
-          method: 'GET',
-          endpoint: target,
-        },
+      // Arrange: endpoints may contain {{variables}}, so they are checked when executed, not when saved.
+      const createRes = await admin.post(`api-collections/${collectionId}/requests`, {
+        data: { name: `SSRF Probe - ${target}`, method: 'GET', endpoint: target },
       });
+      expect(createRes.status(), await createRes.text()).toBe(201);
+      const { id } = await createRes.json();
 
-      // Creation might reject invalid scheme (like file://) or accept URL string
-      if (createRes.status() === 201) {
-        const reqItem = await createRes.json();
-        // 2. Executing must be blocked by SSRF Guard
-        const execRes = await admin.post(`api-intelligence/requests/${reqItem.id}/execute`);
-        expect([400, 422]).toContain(execRes.status());
-        const errBody = await execRes.json();
-        expect(errBody.error).toMatch(/SSRF Blocked|private_network|disallowed_scheme|Invalid/i);
-      } else {
-        expect([400, 422]).toContain(createRes.status());
-      }
+      // Act
+      const execRes = await admin.post(`api-requests/${id}/execute`);
+
+      // Assert
+      expect(execRes.status()).toBe(status);
+      expect((await execRes.json()).error).toMatch(error);
+      expect(await prisma.apiExecution.count({ where: { requestId: id } })).toBe(0);
     });
   }
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { buildProjectSummaries, buildTotals, percentOf, type DashboardRows } from '../src/services/dashboard/summary';
+import { buildProjectSummaries, buildTotals, type DashboardRows } from '../src/services/dashboard/summary';
+import { percent } from '../src/utils/percent';
 
 const createdAt = new Date('2026-12-01T00:00:00Z');
 const project = (id: string) => ({ id, name: id, description: null, createdAt });
@@ -7,14 +8,14 @@ const rows = (overrides: Partial<DashboardRows> = {}): DashboardRows => ({
   projects: [project('a'), project('b')], defects: [], requirements: [], results: [], activeCycles: [], lastRuns: [], ...overrides,
 });
 
-describe('percentOf', () => {
+describe('percent', () => {
   it.each([
     ['nothingToMeasure_isNull', 0, 0, null],
     ['almostAll_isNotRoundedUpTo100', 199, 200, 99],
     ['all_is100', 3, 3, 100],
     ['none_isZero', 0, 3, 0],
-  ])('percentOf_%s', (_name, part, total, expected) => {
-    expect(percentOf(part, total)).toBe(expected);
+  ])('percent_%s', (_name, part, total, expected) => {
+    expect(percent(part, total)).toBe(expected);
   });
 });
 

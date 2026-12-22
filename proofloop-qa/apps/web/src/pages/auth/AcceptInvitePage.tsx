@@ -13,8 +13,8 @@ import { newPasswordSchema } from '@/lib/password-policy';
 // Mirrors apps/api/src/validations/invitation.validation.ts → acceptInvitationSchema.
 const formSchema = z
   .object({
-    firstName: z.string().trim().min(1, 'First name is required').max(100, 'First name is too long'),
-    lastName: z.string().trim().min(1, 'Last name is required').max(100, 'Last name is too long'),
+    firstName: z.string().trim().min(1, 'First name is required').max(50, 'First name must be at most 50 characters'),
+    lastName: z.string().trim().min(1, 'Last name is required').max(50, 'Last name must be at most 50 characters'),
     password: newPasswordSchema,
     confirmPassword: z.string().min(1, 'Please confirm your password'),
   })
@@ -101,6 +101,7 @@ function AcceptInviteForm({ token, invitation }: { token: string; invitation: In
 }
 
 export default function AcceptInvitePage() {
+  const { user, logout } = useAuth();
   const [searchParams] = useSearchParams();
   const token = searchParams.get('token') ?? '';
   const [invitation, setInvitation] = useState<InvitationPreview | null>(null);
@@ -137,7 +138,22 @@ export default function AcceptInvitePage() {
             <Loader2 className="h-8 w-8 animate-spin text-primary" aria-hidden="true" />
           </div>
         )}
-        {invitation && <AcceptInviteForm token={token} invitation={invitation} />}
+        {invitation && user && (
+          <div className="space-y-4 text-center text-sm text-sidebar-foreground">
+            <p>
+              You are signed in as <strong className="break-all text-foreground">{user.email}</strong>. This invitation creates a
+              separate account for <strong className="break-all text-foreground">{invitation.email}</strong>.
+            </p>
+            <button
+              type="button"
+              onClick={logout}
+              className="flex w-full justify-center rounded-md bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground shadow-sm hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            >
+              Sign out and continue
+            </button>
+          </div>
+        )}
+        {invitation && !user && <AcceptInviteForm token={token} invitation={invitation} />}
         <p className="text-center text-sm text-sidebar-foreground">
           Already have an account?{' '}
           <Link to="/login" className="font-semibold text-primary hover:text-primary/80">

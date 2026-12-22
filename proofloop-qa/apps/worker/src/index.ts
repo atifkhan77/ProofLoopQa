@@ -8,7 +8,7 @@ import { createJobProcessor } from './job-processor';
 import { notifyRunFailed } from './notifier';
 import { EXECUTION_QUEUE, hasJobLock, queueScope, type ExecutionJobData } from './queue';
 import { reconcileRuns } from './recovery';
-import { collectNoArtifacts } from './sandbox/artifacts';
+import { startEvidence } from './evidence';
 import { sweepLeftovers } from './sandbox/leftovers';
 import { runInSandbox } from './sandbox/sandbox';
 
@@ -26,7 +26,7 @@ const shutdown = new AbortController();
 const processor = createJobProcessor({
   scope,
   runInSandbox,
-  collectArtifacts: collectNoArtifacts,
+  collectArtifacts: startEvidence(shutdown.signal),
   notifyRunFailed,
   shutdown: shutdown.signal,
 });

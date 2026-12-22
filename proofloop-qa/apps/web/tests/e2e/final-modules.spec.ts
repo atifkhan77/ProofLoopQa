@@ -19,7 +19,6 @@ test.describe.configure({ mode: 'serial' });
 let anon: APIRequestContext;
 let adminApi: APIRequestContext;
 
-let orgId: string;
 let adminToken: string;
 let projectId: string;
 let moduleId: string;
@@ -54,7 +53,6 @@ test.beforeAll(async () => {
   const admin = await registerAdmin();
   adminApi = admin.ctx;
   adminToken = admin.token;
-  orgId = admin.organizationId;
 
   // Create Project
   const projRes = await adminApi.post('projects', { data: { name: `Final Modules Project ${runId}` } });
@@ -319,11 +317,13 @@ test.describe('Evidence Explorer', () => {
     const list = await res.json();
     // Assert: execution run present with artifacts
     expect(list.length).toBeGreaterThan(0);
-    const item = list.find((e: any) => e.id === executionId);
+    const item = list.find((e: { id: string }) => e.id === executionId);
     expect(item).toBeTruthy();
     expect(item.artifacts.length).toBe(2);
     expect(item.artifacts[0].type).toBe('screenshot');
     expect(item.artifacts[1].type).toBe('log');
+    // The seeded entries have the old format without a stored file: listed, but never offered as a file.
+    expect(item.artifacts.every((a: { available: boolean; url: string | null }) => a.available === false && a.url === null)).toBe(true);
   });
 
   test('UI displays Evidence Explorer page and artifact gallery', async ({ page }) => {

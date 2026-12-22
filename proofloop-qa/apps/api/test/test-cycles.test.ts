@@ -46,7 +46,7 @@ describe('cycleStats', () => {
 
     expect(cycleStats(countStatuses(rows))).toEqual({
       totalCount: 5, passedCount: 2, failedCount: 1, skippedCount: 0, pendingCount: 1, blockedCount: 1,
-      executedCount: 4, passRate: 40, progress: 80, executedPassRate: 67,
+      executedCount: 4, passRate: 40, progress: 80, executedPassRate: 66,
     });
   });
 

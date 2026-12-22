@@ -1,15 +1,33 @@
 import { useEffect, useState } from 'react';
-import { useParams, Link } from 'react-router';
+import { useNavigate, useParams, Link } from 'react-router';
 import { Plus, Boxes, ArrowLeft, Loader2, AlertCircle } from 'lucide-react';
 import { getModules, getProject, type Module, type Project } from '@/lib/api/projects';
 import { getApiStatus } from '@/lib/api-error';
-import { canCreateModule } from '@/lib/permissions';
+import { canCreateModule, canManageProjects } from '@/lib/permissions';
 import { useAuth } from '@/contexts/auth-context';
 import CreateModuleModal from '@/components/modules/CreateModuleModal';
+import ProjectActions from '@/components/projects/ProjectActions';
+
+const SECTIONS = [
+  { path: 'risks', label: 'Risk Register' },
+  { path: 'test-cases', label: 'Test Case Studio' },
+  { path: 'automation', label: 'Automation Lab' },
+  { path: 'api-collections', label: 'API Intelligence' },
+  { path: 'defects', label: 'Defect Intelligence' },
+  { path: 'test-cycles', label: 'Test Cycles' },
+  { path: 'regression', label: 'Regression Intelligence' },
+  { path: 'evidence', label: 'Evidence Explorer' },
+  { path: 'root-cause', label: 'Root Cause Analyzer' },
+  { path: 'database', label: 'Database Sentinel' },
+  { path: 'releases', label: 'Release Quality Gate' },
+  { path: 'reports', label: 'Reports' },
+  { path: 'integrations', label: 'Integrations' },
+];
 
 export default function ProjectDetailPage() {
   const { projectId } = useParams<{ projectId: string }>();
   const { user } = useAuth();
+  const navigate = useNavigate();
   const [project, setProject] = useState<Project | null>(null);
   const [modules, setModules] = useState<Module[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -72,57 +90,48 @@ export default function ProjectDetailPage() {
     <div className="space-y-6">
       {backLink}
 
-      <div className="flex items-center justify-between border-b border-border pb-5">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-foreground">
-            {project?.name}
-          </h1>
-          <p className="mt-1 text-sm text-sidebar-foreground">Manage modules and requirements.</p>
-          <div className="mt-2 flex gap-4">
-            <Link to={`/projects/${projectId}/risks`} className="inline-flex items-center text-sm font-medium text-primary hover:text-primary/80">
-              Risk Register &rarr;
+      <div className="space-y-4 border-b border-border pb-5">
+        <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
+          <div className="min-w-0">
+            <h1 className="text-2xl font-bold tracking-tight text-foreground [overflow-wrap:anywhere]">
+              {project?.name}
+            </h1>
+            <p className="mt-1 whitespace-pre-line text-sm text-sidebar-foreground">{project?.description || 'Manage modules and requirements.'}</p>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-3">
+            {project && canManageProjects(user?.role) && (
+              <ProjectActions project={project} onUpdated={setProject} onDeleted={() => navigate('/', { replace: true })} />
+            )}
+            <Link
+              to={`/projects/${projectId}/traceability`}
+              className="flex items-center rounded-md border border-border bg-sidebar px-4 py-2 text-sm font-semibold text-foreground hover:bg-sidebar-accent transition-colors"
+            >
+              Traceability Matrix
             </Link>
-            <Link to={`/projects/${projectId}/test-cases`} className="inline-flex items-center text-sm font-medium text-primary hover:text-primary/80">
-              Test Case Studio &rarr;
-            </Link>
-            <Link to={`/projects/${projectId}/automation`} className="inline-flex items-center text-sm font-medium text-primary hover:text-primary/80">
-              Automation Lab &rarr;
-            </Link>
-            <Link to={`/projects/${projectId}/api-collections`} className="inline-flex items-center text-sm font-medium text-primary hover:text-primary/80">
-              API Intelligence &rarr;
-            </Link>
-            <Link to={`/projects/${projectId}/defects`} className="inline-flex items-center text-sm font-medium text-primary hover:text-primary/80">
-              Defect Intelligence &rarr;
-            </Link>
-            <Link to={`/projects/${projectId}/test-cycles`} className="inline-flex items-center text-sm font-medium text-primary hover:text-primary/80">
-              Test Cycles &rarr;
-            </Link>
-            <Link to={`/projects/${projectId}/reports`} className="inline-flex items-center text-sm font-medium text-primary hover:text-primary/80">
-              Reports &rarr;
-            </Link>
-            <Link to={`/projects/${projectId}/integrations`} className="inline-flex items-center text-sm font-medium text-primary hover:text-primary/80">
-              Integrations &rarr;
-            </Link>
+            {allowCreate && (
+              <button
+                type="button"
+                onClick={() => setIsModalOpen(true)}
+                className="flex items-center rounded-md bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90"
+              >
+                <Plus className="mr-2 h-4 w-4" />
+                New Module
+              </button>
+            )}
           </div>
         </div>
-        <div className="flex space-x-3">
-          <Link
-            to={`/projects/${projectId}/traceability`}
-            className="flex items-center rounded-md border border-border bg-sidebar px-4 py-2 text-sm font-semibold text-foreground hover:bg-sidebar-accent transition-colors"
-          >
-            Traceability Matrix
-          </Link>
-          {allowCreate && (
-            <button
-              type="button"
-              onClick={() => setIsModalOpen(true)}
-              className="flex items-center rounded-md bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90"
+
+        <nav aria-label="Project sections" className="flex flex-wrap gap-x-4 gap-y-2">
+          {SECTIONS.map((section) => (
+            <Link
+              key={section.path}
+              to={`/projects/${projectId}/${section.path}`}
+              className="inline-flex items-center text-sm font-medium text-primary hover:text-primary/80"
             >
-              <Plus className="mr-2 h-4 w-4" />
-              New Module
-            </button>
-          )}
-        </div>
+              {section.label} &rarr;
+            </Link>
+          ))}
+        </nav>
       </div>
 
       {modules.length === 0 ? (

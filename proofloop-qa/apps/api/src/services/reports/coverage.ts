@@ -1,4 +1,4 @@
-import { percent } from './numbers';
+import { percent } from '../../utils/percent';
 
 /** One requirement with the counts of its linked test cases. */
 export interface RequirementRow {
@@ -14,28 +14,34 @@ export interface RequirementRow {
   criticalBugsCount: number;
 }
 
-const isTested = (row: RequirementRow) => row.testCaseCount > 0;
 const isExecuted = (row: RequirementRow) => row.executedCaseCount > 0;
 const isPassing = (row: RequirementRow) => isExecuted(row) && row.passedCaseCount === row.executedCaseCount;
-const isUnblocked = (row: RequirementRow) => isTested(row) && row.criticalBugsCount === 0;
+/** The release gate's rule for a covered requirement. */
+const isCovered = (row: RequirementRow) => row.testCaseCount > 0 && row.criticalBugsCount === 0;
 
-export function buildCoverage(rows: readonly RequirementRow[]) {
-  const share = (matches: (row: RequirementRow) => boolean) => {
-    const count = rows.filter(matches).length;
-    return { count, rate: percent(count, rows.length) };
-  };
-  const unblocked = share(isUnblocked);
-  const withTestCase = share(isTested);
+/** Counted by the database over all requirements, while the list below can be cut. */
+export interface CoverageCounts {
+  total: number;
+  linked: number;
+  executed: number;
+  passing: number;
+  covered: number;
+}
+
+export function buildCoverage(counts: CoverageCounts, rows: readonly RequirementRow[]) {
+  const share = (count: number) => ({ count, rate: percent(count, counts.total) });
   return {
-    totalRequirements: rows.length,
-    withTestCase,
-    executed: share(isExecuted),
-    passing: share(isPassing),
-    coveredRequirements: unblocked.count,
-    coverageRate: unblocked.rate,
-    uncoveredNoTestCases: rows.length - withTestCase.count,
-    blockedByCriticalBugs: withTestCase.count - unblocked.count,
-    requirements: rows.map((row) => ({ ...row, isCovered: isUnblocked(row), isExecuted: isExecuted(row), isPassing: isPassing(row) })),
+    totalRequirements: counts.total,
+    withTestCase: share(counts.linked),
+    executed: share(counts.executed),
+    passing: share(counts.passing),
+    coveredRequirements: counts.covered,
+    coverageRate: percent(counts.covered, counts.total),
+    uncoveredNoTestCases: counts.total - counts.linked,
+    blockedByCriticalBugs: counts.linked - counts.covered,
+    /** True: `requirements` holds only the first ones. The counts and rates always cover all of them. */
+    isTruncated: rows.length < counts.total,
+    requirements: rows.map((row) => ({ ...row, isCovered: isCovered(row), isExecuted: isExecuted(row), isPassing: isPassing(row) })),
   };
 }
 

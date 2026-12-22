@@ -10,8 +10,8 @@ export const MAX_BULK_RESULTS = 200;
 const name = z.string().trim().min(1, 'Cycle name is required').max(200, 'Cycle name is limited to 200 characters');
 const description = z.string().trim().max(2000, 'Description is limited to 2000 characters');
 const notes = z.string().trim().max(10_000, 'Notes are limited to 10000 characters').optional();
-const cycleStatus = z.enum(TEST_CYCLE_STATUSES, { errorMap: () => ({ message: 'Invalid cycle status' }) });
-const executionStatus = z.enum(TEST_EXECUTION_STATUSES, { errorMap: () => ({ message: 'Invalid execution status' }) });
+const cycleStatus = z.enum(TEST_CYCLE_STATUSES, { error: 'Invalid cycle status' });
+const executionStatus = z.enum(TEST_EXECUTION_STATUSES, { error: 'Invalid execution status' });
 
 /** The version the client saw; a different stored value means someone else recorded a result since. */
 const version = z

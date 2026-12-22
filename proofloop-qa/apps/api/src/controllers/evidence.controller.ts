@@ -1,133 +1,32 @@
-import { Response } from 'express';
-import { prisma } from '../db';
-import { AuthRequest } from '../middlewares/auth.middleware';
-import { handleError } from '../utils/http-error';
+import { pipeline } from 'node:stream/promises';
+import type { Response } from 'express';
+import { handler } from '../services/evidence/evidence-error';
+import * as evidence from '../services/evidence/evidence.service';
+import { listEvidenceQuerySchema } from '../validations/evidence.validation';
 
-export const getProjectEvidence = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    const { projectId } = req.params;
+export const getProjectEvidence = handler(async (req, res) => {
+  const { total, items } = await evidence.listEvidence(req.user!, req.params.projectId, listEvidenceQuerySchema.parse(req.query));
+  res.setHeader('X-Total-Count', String(total));
+  res.json(items);
+});
 
-    const project = await prisma.project.findFirst({
-      where: { id: projectId, organizationId: req.user!.organizationId },
-    });
+export const getExecutionEvidence = handler(async (req, res) => {
+  res.json(await evidence.getEvidence(req.user!, req.params.executionId));
+});
 
-    if (!project) {
-      res.status(404).json({ error: 'Project not found' });
-      return;
-    }
+/** The content was produced by untrusted code: no response may ever run as a page of this origin. */
+function setDownloadHeaders(res: Response, file: evidence.ArtifactDownload): void {
+  res.setHeader('Content-Type', file.contentType === 'text/plain' ? 'text/plain; charset=utf-8' : file.contentType);
+  res.setHeader('Content-Length', String(file.sizeBytes));
+  res.setHeader('Content-Disposition', `${file.inline ? 'inline' : 'attachment'}; filename="${file.fileName}"`);
+  res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; sandbox");
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  // no-transform also keeps the compression middleware from dropping Content-Length.
+  res.setHeader('Cache-Control', 'private, no-store, no-transform');
+}
 
-    const executions = await prisma.automationExecution.findMany({
-      where: { automationProject: { projectId: project.id } },
-      include: {
-        automationProject: { select: { id: true, name: true, framework: true } },
-        projectEnvironment: { select: { id: true, name: true } },
-      },
-      orderBy: { createdAt: 'desc' },
-      take: 50,
-    });
-
-    // Format evidence records
-    const evidenceList = executions.map((exec) => {
-      let artifacts: any[] = Array.isArray(exec.artifacts) && (exec.artifacts as any[]).length > 0
-        ? [...(exec.artifacts as any[])]
-        : [];
-
-      if (artifacts.length === 0) {
-        artifacts.push({
-          id: `art-${exec.id}-1`,
-          name: 'execution-summary.log',
-          type: 'log',
-          url: exec.logUrl || '#',
-          sizeBytes: 4096,
-        });
-
-        if (exec.status === 'FAILED') {
-          artifacts.push({
-            id: `art-${exec.id}-screenshot`,
-            name: 'failure-screenshot.png',
-            type: 'screenshot',
-            url: '/placeholder-evidence.png',
-            sizeBytes: 124500,
-          });
-        }
-      }
-
-      return {
-        id: exec.id,
-        runId: exec.runId,
-        status: exec.status,
-        trigger: exec.trigger,
-        projectName: exec.automationProject.name,
-        environmentName: exec.projectEnvironment?.name || 'Default',
-        passedCount: exec.passedCount,
-        failedCount: exec.failedCount,
-        skippedCount: exec.skippedCount,
-        rootCauseHypothesis: exec.rootCauseHypothesis,
-        artifacts,
-        createdAt: exec.createdAt,
-      };
-    });
-
-    res.json(evidenceList);
-  } catch (error) {
-    handleError(error, res);
-  }
-};
-
-export const getExecutionEvidence = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    const { executionId } = req.params;
-
-    const execution = await prisma.automationExecution.findFirst({
-      where: {
-        id: executionId,
-        automationProject: { project: { organizationId: req.user!.organizationId } },
-      },
-      include: {
-        automationProject: { select: { id: true, name: true, framework: true } },
-        projectEnvironment: { select: { id: true, name: true } },
-      },
-    });
-
-    if (!execution) {
-      res.status(404).json({ error: 'Execution not found' });
-      return;
-    }
-
-    const artifacts = (execution.artifacts as any[]) || [];
-    if (artifacts.length === 0) {
-      artifacts.push({
-        id: `art-${execution.id}-log`,
-        name: 'playwright-run.log',
-        type: 'log',
-        url: execution.logUrl || '#',
-      });
-      if (execution.status === 'FAILED') {
-        artifacts.push({
-          id: `art-${execution.id}-screen`,
-          name: 'step-failure.png',
-          type: 'screenshot',
-          url: '/placeholder-evidence.png',
-        });
-      }
-    }
-
-    res.json({
-      executionId: execution.id,
-      runId: execution.runId,
-      status: execution.status,
-      trigger: execution.trigger,
-      projectName: execution.automationProject.name,
-      environmentName: execution.projectEnvironment?.name || 'Default',
-      startTime: execution.startTime,
-      endTime: execution.endTime,
-      passedCount: execution.passedCount,
-      failedCount: execution.failedCount,
-      skippedCount: execution.skippedCount,
-      rootCauseHypothesis: execution.rootCauseHypothesis,
-      artifacts,
-    });
-  } catch (error) {
-    handleError(error, res);
-  }
-};
+export const downloadArtifact = handler(async (req, res) => {
+  const file = await evidence.openArtifact(req.user!, req.params.executionId, req.params.artifactId);
+  setDownloadHeaders(res, file);
+  await pipeline(file.content, res);
+});

@@ -1,3 +1,4 @@
+import { API_ORIGIN } from './helpers/env';
 import { test, expect, request, type APIRequestContext } from '@playwright/test';
 import { prisma } from '@proofloop/prisma';
 
@@ -6,7 +7,7 @@ import { prisma } from '@proofloop/prisma';
  * Tests that multiple simultaneous requests created in a collection receive valid sequence numbers.
  */
 
-const API = 'http://localhost:4000/api/';
+const API = `${API_ORIGIN}/api/`;
 const runId = Date.now();
 const PASSWORD = 'Passw0rd!';
 
@@ -55,7 +56,7 @@ test.describe('Concurrency: ApiRequest Sequence Assignment', () => {
 
   test('sequential creation assigns incrementing sequence numbers', async () => {
     for (let i = 1; i <= 3; i++) {
-      const res = await admin.post(`projects/${projectId}/api-collections/${collectionId}/requests`, {
+      const res = await admin.post(`api-collections/${collectionId}/requests`, {
         data: {
           name: `Req ${i}`,
           method: 'GET',
@@ -67,10 +68,29 @@ test.describe('Concurrency: ApiRequest Sequence Assignment', () => {
       expect(reqData.sequenceNumber).toBe(i);
     }
 
-    const listRes = await admin.get(`projects/${projectId}/api-collections/${collectionId}/requests`);
+    const listRes = await admin.get(`api-collections/${collectionId}/requests`);
     expect(listRes.status()).toBe(200);
     const items = await listRes.json();
     expect(items.length).toBe(3);
     expect(items.map((r: { sequenceNumber: number }) => r.sequenceNumber)).toEqual([1, 2, 3]);
+  });
+
+  test('simultaneous creation assigns unique, gap-free sequence numbers', async () => {
+    const collection = await admin.post(`projects/${projectId}/api-collections`, { data: { name: 'Simultaneous' } });
+    expect(collection.status()).toBe(201);
+    const { id } = await collection.json();
+
+    const responses = await Promise.all(
+      Array.from({ length: 10 }, (_, i) =>
+        admin.post(`api-collections/${id}/requests`, {
+          data: { name: `Parallel ${i}`, method: 'GET', endpoint: 'https://httpbin.org/get' },
+        }),
+      ),
+    );
+
+    expect(responses.map((r) => r.status())).toEqual(Array(10).fill(201));
+    const created: { sequenceNumber: number }[] = await Promise.all(responses.map((r) => r.json()));
+    const numbers = created.map((r) => r.sequenceNumber).sort((a, b) => a - b);
+    expect(numbers).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   });
 });

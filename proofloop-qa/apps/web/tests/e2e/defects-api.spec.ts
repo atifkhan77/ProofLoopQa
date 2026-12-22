@@ -206,18 +206,16 @@ test('deleting the linked test case or the assignee keeps the defect (links set 
   await tmp.ctx.dispose();
 });
 
-test('Restrict: a reporter with defects cannot be deleted, nor can their organization until its defects are removed', async () => {
-  await expect(prisma.user.delete({ where: { id: engineerId } })).rejects.toThrow(/Defect_reporterId_fkey/);
-
+test('Cascade: deleting an organization removes its projects, reporters and defects (DEF-02)', async () => {
   const t = await register('teardown');
   const tc = await client(t.token);
   const p = (await (await tc.post('projects', { data: { name: 'T' } })).json()).id;
   expect((await tc.post(`projects/${p}/defects`, { data: { ...base, bugId: 'T-1' } })).status()).toBe(201);
   await tc.dispose();
 
-  // Documented limitation (DEF-02): the org delete is blocked by the reporter constraint.
-  await expect(prisma.organization.delete({ where: { id: t.user.organizationId } })).rejects.toThrow(/Defect_reporterId_fkey/);
-  await prisma.defect.deleteMany({ where: { projectId: p } });
   await prisma.organization.delete({ where: { id: t.user.organizationId } });
+
   expect(await prisma.project.count({ where: { id: p } })).toBe(0);
+  expect(await prisma.defect.count({ where: { projectId: p } })).toBe(0);
+  expect(await prisma.user.count({ where: { id: t.user.id } })).toBe(0);
 });

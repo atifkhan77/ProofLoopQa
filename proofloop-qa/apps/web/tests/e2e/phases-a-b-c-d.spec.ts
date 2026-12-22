@@ -1,6 +1,6 @@
 import { API_ORIGIN } from './helpers/env';
 import { test, expect, request, type APIRequestContext } from '@playwright/test';
-import { prisma, type Role } from '@proofloop/prisma';
+import { prisma } from '@proofloop/prisma';
 
 /**
  * ProofLoop Master QA Specification: Phases A, B, C, D Verification Suite
@@ -25,8 +25,6 @@ let viewerApi: APIRequestContext;
 let orgId: string;
 let adminToken: string;
 let viewerToken: string;
-let adminUser: { id: string; email: string };
-let viewerUser: { id: string; email: string };
 let targetUser: { id: string; email: string };
 
 let projectId: string;
@@ -34,7 +32,6 @@ let moduleId: string;
 let req1Id: string;
 let req2Id: string;
 let tc1Id: string;
-let tc2Id: string;
 
 async function register(tag: string, firstName: string) {
   const email = `e2e-master-${tag}-${runId}@example.com`;
@@ -63,7 +60,6 @@ test.beforeAll(async () => {
   orgId = admin.organizationId;
   adminToken = admin.token;
   adminApi = admin.ctx;
-  adminUser = { id: admin.id, email: admin.email };
 
   // Create target member for role changes & deactivation
   const target = await register('target', 'Bob');
@@ -75,7 +71,6 @@ test.beforeAll(async () => {
   await prisma.user.update({ where: { id: viewer.id }, data: { role: 'VIEWER', organizationId: orgId } });
   viewerToken = viewer.token;
   viewerApi = viewer.ctx;
-  viewerUser = { id: viewer.id, email: viewer.email };
 
   // Create Project, Module, Requirements, and Test Cases
   const projRes = await adminApi.post('projects', { data: { name: `Master QA Project ${runId}` } });
@@ -141,7 +136,6 @@ test.beforeAll(async () => {
     },
   });
   expect(tc2Res.status()).toBe(201);
-  tc2Id = (await tc2Res.json()).id;
 });
 
 test.afterAll(async () => {
@@ -188,8 +182,6 @@ test.describe('Phase A: Organization Settings & Team Roster', () => {
     expect(updatedBob.role).toBe('QA_LEAD');
 
     // Test Deactivation safeguard: Deactivate button for Alice (self) is disabled
-    const deactivateSelfBtn = page.getByRole('button', { name: /deactivate/i }).filter({ hasText: 'Deactivate' }).first();
-    // One of the deactivate buttons should be disabled (self)
     const selfBtn = page.locator('button[title="You cannot deactivate your own account"]');
     await expect(selfBtn).toBeDisabled();
 
@@ -265,7 +257,7 @@ test.describe('Phase C: Module 12 - Integrations Engine', () => {
     const getRes = await adminApi.get(`projects/${projectId}/integrations`);
     expect(getRes.status()).toBe(200);
     const integrations = await getRes.json();
-    const jira = integrations.find((i: any) => i.type === 'JIRA');
+    const jira = integrations.find((i: { type: string }) => i.type === 'JIRA');
     expect(jira).toBeDefined();
     expect(jira.jiraApiToken).toBe('********');
     expect(jira.hasJiraApiToken).toBe(true);
@@ -273,7 +265,7 @@ test.describe('Phase C: Module 12 - Integrations Engine', () => {
     // Viewer gets masked token too
     const viewerGet = await viewerApi.get(`projects/${projectId}/integrations`);
     expect(viewerGet.status()).toBe(200);
-    const viewerJira = (await viewerGet.json()).find((i: any) => i.type === 'JIRA');
+    const viewerJira = (await viewerGet.json()).find((i: { type: string }) => i.type === 'JIRA');
     expect(viewerJira.jiraApiToken).toBe('********');
   });
 
@@ -320,8 +312,6 @@ test.describe('Phase C: Module 12 - Integrations Engine', () => {
 // =========================================================================
 
 test.describe('Phase D: Test Runs & Execution Cycles', () => {
-  let cycleId: string;
-
   test('Create TestCycle with test cases and step through execution runner', async ({ page }) => {
     await page.goto('/login');
     await page.evaluate(([k, t]) => localStorage.setItem(k, t), [TOKEN_KEY, adminToken] as const);
@@ -406,7 +396,7 @@ test.describe('Phase B: Reports & Analytics Engine', () => {
 
     // Defect Density check:
     expect(report.defectDensity.totalActiveBugs).toBeGreaterThanOrEqual(2);
-    const coreMod = report.defectDensity.modules.find((m: any) => m.name.startsWith('Core Module'));
+    const coreMod = report.defectDensity.modules.find((m: { name: string }) => m.name.startsWith('Core Module'));
     expect(coreMod).toBeDefined();
     expect(coreMod.activeBugs).toBeGreaterThanOrEqual(1);
 

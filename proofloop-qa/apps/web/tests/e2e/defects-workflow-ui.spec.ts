@@ -203,6 +203,22 @@ test('list_moreThanOnePage_pagesThroughTheUrl', async ({ page }) => {
   await expect(page.getByText('Showing 51–51 of 51')).toBeVisible();
 });
 
+test('list_twoFiltersInOneTick_keepsBoth', async ({ page }) => {
+  await page.goto(`/projects/${await newProject()}/defects`);
+
+  // Same tick on purpose: the second change must not start from the URL before the first one.
+  await page.getByRole('group', { name: 'Defect filters' }).evaluate((bar) => {
+    for (const [label, value] of [['Filter by status', 'OPEN'], ['Filter by severity', 'HIGH']]) {
+      const select = bar.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+      select.value = value;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  });
+
+  await expect(page).toHaveURL(/status=OPEN/);
+  await expect(page).toHaveURL(/severity=HIGH/);
+});
+
 test('export_filteredList_downloadsMatchingRows', async ({ page }) => {
   const projectId = await newProject();
   await newDefect(projectId, { bugId: 'LOW-1', severity: 'LOW' });

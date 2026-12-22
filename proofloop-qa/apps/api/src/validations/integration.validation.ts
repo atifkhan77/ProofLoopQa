@@ -3,7 +3,7 @@ import { REDACTED } from '../utils/redact';
 
 export const INTEGRATION_TYPES = ['JIRA', 'SLACK'] as const;
 export const integrationTypeEnum = z.enum(INTEGRATION_TYPES, {
-  errorMap: () => ({ message: 'Invalid integration type. Must be JIRA or SLACK' }),
+  error: 'Invalid integration type. Must be JIRA or SLACK',
 });
 
 /** Path parameter: "slack" or "jira". */

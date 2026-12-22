@@ -64,17 +64,31 @@ test('invitations_adminCreatesInvitation_showsTheLinkOnce', async ({ page, conte
   await expect(link).toHaveCount(0);
 });
 
+test('acceptInvite_whileSignedIn_asksToSignOutFirst', async ({ page }) => {
+  await openSettings(page, ADMIN_EMAIL, 'Invitations');
+
+  await page.goto(inviteUrl);
+  await expect(page.getByText(`You are signed in as ${ADMIN_EMAIL}`)).toBeVisible();
+  await expect(page.getByLabel('First Name')).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Sign out and continue' }).click();
+  await expect(page.getByLabel('First Name')).toBeVisible();
+  await expect(page).toHaveURL(inviteUrl);
+});
+
 test('acceptInvite_validLink_createsTheAccountAndSignsIn', async ({ page }) => {
   await page.goto(inviteUrl);
   await expect(page.getByRole('heading', { name: `Join ${ORG_NAME}` })).toBeVisible();
   await expect(page.getByText(INVITEE_EMAIL)).toBeVisible();
 
-  await page.getByLabel('First Name').fill('Vera');
+  await page.getByLabel('First Name').fill('V'.repeat(51));
   await page.getByLabel('Last Name').fill('Viewer');
   await page.getByLabel('Password', { exact: true }).fill('password123');
   await page.getByLabel('Confirm Password').fill('different');
   await page.getByRole('button', { name: 'Join organization' }).click();
   await expect(page.getByText('Passwords do not match')).toBeVisible();
+  await expect(page.getByText('First name must be at most 50 characters')).toBeVisible();
+  await page.getByLabel('First Name').fill('Vera');
 
   await page.getByLabel('Confirm Password').fill('password123');
   await page.getByRole('button', { name: 'Join organization' }).click();
@@ -85,6 +99,18 @@ test('acceptInvite_validLink_createsTheAccountAndSignsIn', async ({ page }) => {
   await page.getByRole('button', { name: 'Join organization' }).click();
   await expect(page).toHaveURL('/');
   await expect(page.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible();
+});
+
+test('register_namesOverTheLimit_showsFieldErrors', async ({ page }) => {
+  await page.goto('/register');
+  await page.getByLabel('First Name').fill('f'.repeat(51));
+  await page.getByLabel('Last Name').fill('l'.repeat(51));
+  await page.getByLabel('Organization Name').fill('o'.repeat(101));
+  await page.getByRole('button', { name: 'Create Account' }).click();
+
+  await expect(page.getByText('First name must be at most 50 characters')).toBeVisible();
+  await expect(page.getByText('Last name must be at most 50 characters')).toBeVisible();
+  await expect(page.getByText('Organization name must be at most 100 characters')).toBeVisible();
 });
 
 test('acceptInvite_usedOrIncompleteLink_explainsWhatToDo', async ({ page }) => {

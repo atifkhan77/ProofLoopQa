@@ -50,7 +50,7 @@ export default defineConfig({
       // (An API you already run yourself without this variable makes those tests fail.)
       // API_EXECUTION_RATE_LIMIT: the suite runs ~70 executions per org within a minute; the
       // 429 test (api-variables-api.spec.ts) sends limit+1 requests from a fresh organization.
-      env: { ...(process.env as Record<string, string>), SSRF_ALLOWED_TARGETS: `127.0.0.1:${TARGET_PORT},127.0.0.1:5433`, API_EXECUTION_RATE_LIMIT: '200' },
+      env: { ...(process.env as Record<string, string>), NODE_ENV: 'test', SSRF_ALLOWED_TARGETS: `127.0.0.1:${TARGET_PORT},127.0.0.1:5433`, API_EXECUTION_RATE_LIMIT: '200' },
       url: `${API_ORIGIN}/api/health`,
       reuseExistingServer: !process.env.CI && !slot,
       timeout: 120_000,

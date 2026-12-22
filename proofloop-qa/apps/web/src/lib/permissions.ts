@@ -28,6 +28,8 @@ const DATABASE_QUERY_RUNNERS = ['ADMIN', 'QA_LEAD', 'QA_ENGINEER'];
 const TEST_CYCLE_WRITERS = ['ADMIN', 'QA_LEAD', 'QA_ENGINEER'];
 
 export const canCreateProject = (role: string | undefined) => !!role && PROJECT_CREATORS.includes(role);
+/** project.routes.ts `leads`: edit and delete projects. */
+export const canManageProjects = canCreateProject;
 export const canCreateModule = (role: string | undefined) => !!role && MODULE_CREATORS.includes(role);
 export const canCreateRequirement = (role: string | undefined) => !!role && REQUIREMENT_CREATORS.includes(role);
 /** traceability.routes.ts / module.routes.ts `leads`: approve a requirement, delete requirements and modules. */

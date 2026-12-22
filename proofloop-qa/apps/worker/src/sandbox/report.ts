@@ -59,8 +59,12 @@ const STATUS: Record<NonNullable<JsonTest['status']>, TestResult['status']> = {
 
 const stripAnsi = (text: string) => text.replace(/\u001b\[[0-9;]*m/g, '');
 
-/** Masks first, then shortens: cutting first could leave half a secret that no longer matches. */
-const cleanMessage = (message: string, masker: SecretMasker) => masker.mask(stripAnsi(message)).slice(0, MAX_ERROR_CHARS);
+/**
+ * Masks first, then shortens: cutting first could leave half a secret that no longer matches.
+ * Half an emoji at the cut is dropped, because Postgres rejects it.
+ */
+const cleanMessage = (message: string, masker: SecretMasker) =>
+  masker.mask(stripAnsi(message)).slice(0, MAX_ERROR_CHARS).replace(/[\uD800-\uDBFF]$/, '');
 
 export function parseReport(content: Buffer | null): JsonReport | null {
   if (!content) return null;

@@ -31,6 +31,10 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (id.includes('node_modules')) {
+            // Named, or Rollup puts React into vendor-charts and every page then loads the chart library.
+            if (/node_modules[\\/](react|react-dom|react-is|scheduler|clsx|use-sync-external-store)[\\/]/.test(id)) {
+              return 'vendor-react';
+            }
             if (id.includes('recharts') || id.includes('d3-')) {
               return 'vendor-charts';
             }

@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { evaluateGate } from '../src/services/quality-gate/evaluate';
 import { buildAutomation } from '../src/services/reports/automation';
 import { buildComparison } from '../src/services/reports/comparison';
-import { buildCoverage, type RequirementRow } from '../src/services/reports/coverage';
+import { buildCoverage, type CoverageCounts, type RequirementRow } from '../src/services/reports/coverage';
 import { buildDefects, type ActiveDefectRow, type DefectFlow } from '../src/services/reports/defects';
-import { buildExecution, manualTimeline, planBuckets, totalsBySource, type ExecutionRow, type Source } from '../src/services/reports/execution';
-import { percent } from '../src/services/reports/numbers';
+import { buildExecution, manualTimeline, overallPassRate, planBuckets, totalsBySource, type ExecutionRow, type Source } from '../src/services/reports/execution';
+import { percent } from '../src/utils/percent';
 import { buildRisks } from '../src/services/reports/risks';
 import type { AnalysedRisk } from '../src/services/risks/summary';
 
@@ -18,6 +19,7 @@ const flow = (overrides: Partial<DefectFlow> = {}): DefectFlow => ({
 describe('percent', () => {
   it('percent_nothingToMeasure_isNullNotZero', () => expect(percent(0, 0)).toBeNull());
   it('percent_almostAll_isRoundedDownBelow100', () => expect(percent(999, 1000)).toBe(99));
+  it('percent_29Of100_isNotLostToFloatingPoint', () => expect(percent(29, 100)).toBe(29));
   it('percent_noneOfSome_isZero', () => expect(percent(0, 3)).toBe(0));
 });
 
@@ -80,29 +82,37 @@ describe('execution', () => {
 });
 
 describe('buildCoverage', () => {
-  const requirement = (testCaseCount: number, executedCaseCount: number, passedCaseCount: number, criticalBugsCount = 0): RequirementRow => ({
-    id: 'r', reqId: 'REQ-1', title: 't', priority: 'HIGH', moduleName: 'm', testCaseCount, executedCaseCount, passedCaseCount, criticalBugsCount,
+  const counts = (overrides: Partial<CoverageCounts> = {}): CoverageCounts => ({ total: 0, linked: 0, executed: 0, passing: 0, covered: 0, ...overrides });
+  const requirement = (overrides: Partial<RequirementRow>): RequirementRow => ({
+    id: 'r', reqId: 'REQ-1', title: 't', priority: 'HIGH', moduleName: 'm', testCaseCount: 1, executedCaseCount: 0, passedCaseCount: 0, criticalBugsCount: 0, ...overrides,
   });
 
-  it('buildCoverage_mixedRequirements_givesThreeDistinctNumbers', () => {
-    const coverage = buildCoverage([requirement(0, 0, 0), requirement(1, 0, 0), requirement(2, 2, 1), requirement(3, 1, 1)]);
+  it('buildCoverage_counts_giveDistinctRates', () => {
+    const coverage = buildCoverage(counts({ total: 8, linked: 6, covered: 5, executed: 4, passing: 2 }), []);
 
-    expect(coverage.withTestCase).toEqual({ count: 3, rate: 75 });
-    expect(coverage.executed).toEqual({ count: 2, rate: 50 });
-    expect(coverage.passing).toEqual({ count: 1, rate: 25 });
+    expect([coverage.withTestCase.rate, coverage.coverageRate, coverage.executed.rate, coverage.passing.rate]).toEqual([75, 62, 50, 25]);
+    expect(coverage).toMatchObject({ uncoveredNoTestCases: 2, blockedByCriticalBugs: 1 });
   });
 
-  it('buildCoverage_criticalDefect_blocksButStaysCoveredByCase', () => {
-    const coverage = buildCoverage([requirement(1, 1, 1, 1), requirement(1, 0, 0)]);
+  it('buildCoverage_rows_areFlaggedPerRequirement', () => {
+    const rows = [requirement({ criticalBugsCount: 1 }), requirement({ testCaseCount: 2, executedCaseCount: 2, passedCaseCount: 1 }), requirement({ executedCaseCount: 1, passedCaseCount: 1 })];
 
-    expect(coverage).toMatchObject({ coveredRequirements: 1, coverageRate: 50, blockedByCriticalBugs: 1, uncoveredNoTestCases: 0 });
-    expect(coverage.withTestCase.count).toBe(2);
+    const flags = buildCoverage(counts({ total: 3 }), rows).requirements.map((r) => [r.isCovered, r.isExecuted, r.isPassing]);
+
+    expect(flags).toEqual([[false, false, false], [true, true, false], [true, true, true]]);
+  });
+
+  it('buildCoverage_cutList_isReportedAndCountsStayComplete', () => {
+    const coverage = buildCoverage(counts({ total: 3, covered: 3 }), [requirement({})]);
+
+    expect(coverage).toMatchObject({ isTruncated: true, totalRequirements: 3, coverageRate: 100 });
   });
 
   it('buildCoverage_noRequirements_ratesAreNull', () => {
-    const coverage = buildCoverage([]);
+    const coverage = buildCoverage(counts(), []);
 
     expect([coverage.coverageRate, coverage.withTestCase.rate, coverage.executed.rate, coverage.passing.rate]).toEqual([null, null, null, null]);
+    expect(coverage.isTruncated).toBe(false);
   });
 });
 
@@ -146,19 +156,19 @@ describe('buildAutomation', () => {
 });
 
 describe('buildComparison', () => {
+  const figures = (passed: number, failed: number) => ({ latest: { passed, failed, blocked: 0, skipped: 0 }, sources: totalsBySource([], false) });
   const find = (key: string, ...args: Parameters<typeof buildComparison>) => buildComparison(...args).find((metric) => metric.key === key);
-  const manual = (passed: number, failed: number) => totalsBySource([results('manual', 0, { passed, failed })], false);
 
   it('buildComparison_lowerPassRate_isNegativeChange', () => {
-    expect(find('passRate', manual(1, 1), manual(4, 1), flow())).toMatchObject({ unit: 'points', current: 50, previous: 80, change: -30 });
+    expect(find('passRate', figures(1, 1), figures(4, 1), flow())).toMatchObject({ unit: 'points', current: 50, previous: 80, change: -30 });
   });
 
   it('buildComparison_previousPeriodWithoutResults_changeIsNull', () => {
-    expect(find('passRate', manual(1, 0), manual(0, 0), flow())).toMatchObject({ current: 100, previous: null, change: null });
+    expect(find('passRate', figures(1, 0), figures(0, 0), flow())).toMatchObject({ current: 100, previous: null, change: null });
   });
 
   it('buildComparison_defectFlow_comparesCounts', () => {
-    expect(find('defectsOpened', manual(0, 0), manual(0, 0), flow({ opened: 5, previousOpened: 2 }))).toMatchObject({ change: 3 });
+    expect(find('defectsOpened', figures(0, 0), figures(0, 0), flow({ opened: 5, previousOpened: 2 }))).toMatchObject({ change: 3 });
   });
 });
 
@@ -176,5 +186,24 @@ describe('buildRisks', () => {
 
   it('buildRisks_noRisks_isEmpty', () => {
     expect(buildRisks([])).toMatchObject({ totalRisks: 0, activeRisks: 0, requirements: [] });
+  });
+});
+
+describe('agreement with the release quality gate', () => {
+  const config = { requireFullCoverage: false, requireCriticalRiskCoverage: false, maxActiveCriticalDefects: 0, maxActiveHighDefects: 0, minPassRate: 0, minRequirementCoverage: 0 };
+
+  it('rates_everyShareUpTo200_equalTheGate', () => {
+    for (let total = 0; total <= 200; total++) {
+      for (let part = 0; part <= total; part++) {
+        const { metrics } = evaluateGate(
+          { requirements: { total, covered: part }, activeDefects: { critical: 0, high: 0 }, risks: [], totalTestCases: total, latestResults: [{ cycleId: 'C', name: 'C', executed: total, passed: part }] },
+          config,
+        );
+        const coverage = buildCoverage({ total, covered: part, linked: part, executed: 0, passing: 0 }, []);
+        if (coverage.coverageRate !== metrics.requirementCoverageRate || overallPassRate({ passed: part, failed: total - part, blocked: 0, skipped: 0 }) !== metrics.overallPassRate) {
+          expect.fail(`${part} of ${total} differs`);
+        }
+      }
+    }
   });
 });

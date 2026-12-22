@@ -1,3 +1,4 @@
+import { API_ORIGIN } from './helpers/env';
 import { test, expect, request, type APIRequestContext } from '@playwright/test';
 import { prisma } from '@proofloop/prisma';
 
@@ -6,7 +7,7 @@ import { prisma } from '@proofloop/prisma';
  * Tests calculation thresholds: requirement coverage, critical risks, and defect caps.
  */
 
-const API = 'http://localhost:4000/api/';
+const API = `${API_ORIGIN}/api/`;
 const runId = Date.now();
 const PASSWORD = 'Passw0rd!';
 
@@ -14,6 +15,14 @@ test.describe('Quality Gate: Evaluation Engine & Thresholds', () => {
   let admin: APIRequestContext;
   let orgId: string;
   let projectId: string;
+
+  async function configure(overrides: object) {
+    const res = await admin.put(`projects/${projectId}/quality-gate/config`, {
+      data: { requireFullCoverage: false, requireCriticalRiskCoverage: true, maxActiveCriticalDefects: 0, maxActiveHighDefects: 1, ...overrides },
+    });
+    expect(res.status()).toBe(200);
+    return res.json();
+  }
 
   test.beforeAll(async () => {
     const anon = await request.newContext({ baseURL: API });
@@ -48,29 +57,30 @@ test.describe('Quality Gate: Evaluation Engine & Thresholds', () => {
 
   test('configures quality gate policy and evaluates initial state', async () => {
     // 1. Update config
-    const putRes = await admin.put(`projects/${projectId}/quality-gate/config`, {
-      data: {
-        requireFullCoverage: true,
-        requireCriticalRiskCoverage: true,
-        maxActiveCriticalDefects: 0,
-        maxActiveHighDefects: 1,
-      },
-    });
-    expect(putRes.status()).toBe(200);
-    const config = await putRes.json();
+    const config = await configure({ requireFullCoverage: true });
     expect(config.requireFullCoverage).toBe(true);
     expect(config.maxActiveHighDefects).toBe(1);
 
-    // 2. Evaluate Quality Gate with 0 requirements -> PASS
-    const evalRes = await admin.post(`projects/${projectId}/quality-gate/evaluate`);
-    expect(evalRes.status()).toBe(200);
-    const evalData = await evalRes.json();
-    expect(evalData.status).toBe('PASS');
-    expect(evalData.blockingReasons).toHaveLength(0);
+    // 2. Full coverage is enforced but there are no requirements: unknown coverage must not pass.
+    const enforced = await admin.get(`projects/${projectId}/quality-gate/evaluate`);
+    expect(enforced.status()).toBe(200);
+    const enforcedData = await enforced.json();
+    expect(enforcedData.status).toBe('NO_GO');
+    expect(enforcedData.metrics.failedCriteria).toEqual(['fullCoverage']);
+    expect(enforcedData.blockingReasons).toHaveLength(1);
+
+    // 3. The same empty project without that requirement -> GO, nothing blocks
+    await configure({ requireFullCoverage: false });
+    const relaxed = await admin.get(`projects/${projectId}/quality-gate/evaluate`);
+    expect(relaxed.status()).toBe(200);
+    const relaxedData = await relaxed.json();
+    expect(relaxedData.status).toBe('GO');
+    expect(relaxedData.blockingReasons).toHaveLength(0);
   });
 
   test('blocks release when active high defects exceed policy threshold', async () => {
-    // Inject 2 HIGH defects (threshold was set to max 1)
+    // Inject 2 HIGH defects (threshold is max 1)
+    await configure({ maxActiveHighDefects: 1 });
     for (let i = 1; i <= 2; i++) {
       const defRes = await admin.post(`projects/${projectId}/defects`, {
         data: {
@@ -84,11 +94,12 @@ test.describe('Quality Gate: Evaluation Engine & Thresholds', () => {
       expect(defRes.status()).toBe(201);
     }
 
-    // Re-evaluate -> must BLOCK
-    const evalRes = await admin.post(`projects/${projectId}/quality-gate/evaluate`);
+    // Re-evaluate -> must be NO_GO
+    const evalRes = await admin.get(`projects/${projectId}/quality-gate/evaluate`);
     expect(evalRes.status()).toBe(200);
     const evalData = await evalRes.json();
-    expect(evalData.status).toBe('BLOCK');
-    expect(evalData.blockingReasons.some((r: string) => /high defects/i.test(r))).toBe(true);
+    expect(evalData.status).toBe('NO_GO');
+    expect(evalData.metrics.failedCriteria).toEqual(['highDefects']);
+    expect(evalData.blockingReasons.some((r: string) => /2 active high defect/i.test(r))).toBe(true);
   });
 });

@@ -154,7 +154,7 @@ export const startCollectionRunSchema = z.object({
 
 /** The document is sent as JSON, so the global 1 MB body limit bounds it. */
 export const previewImportSchema = z.object({
-  document: z.record(z.unknown(), { required_error: 'An OpenAPI document is required', invalid_type_error: 'The OpenAPI document must be a JSON object' }),
+  document: z.record(z.string(), z.unknown(), { error: (issue) => (issue.input === undefined ? 'An OpenAPI document is required' : 'The OpenAPI document must be a JSON object') }),
 });
 
 export const importOpenApiSchema = previewImportSchema.extend({
@@ -167,11 +167,11 @@ export type ApiRequestInput = z.infer<typeof createApiRequestSchema>;
 
 export const createApiRequestSchema = z.object({
   name: z.string().trim().min(1, 'Request name is required'),
-  method: z.enum(HTTP_METHODS, { errorMap: () => ({ message: 'Invalid HTTP method' }) }),
+  method: z.enum(HTTP_METHODS, { error: 'Invalid HTTP method' }),
   // Flexible on purpose (absolute URL or {{baseUrl}}/path). SSRF is enforced by the runner (API-06).
   endpoint: z.string().trim().min(1, 'Endpoint URL is required'),
-  headers: z.record(z.string()).optional(),
-  queryParams: z.record(z.string()).optional(),
+  headers: z.record(z.string(), z.string()).optional(),
+  queryParams: z.record(z.string(), z.string()).optional(),
   // JSON object, array, string, number, boolean or null. Omitted/null = no body.
   body: z.any().optional(),
   auth: authSchema.optional(),

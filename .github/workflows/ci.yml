@@ -1,0 +1,131 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Nothing here writes to the repository.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: proofloop-qa
+
+env:
+  NODE_VERSION: 24
+
+jobs:
+  quality:
+    name: Lint, types, unit tests, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: proofloop-qa/package-lock.json
+      - run: npm ci
+      - run: npm run db:generate
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: npm audit --omit=dev --audit-level=high
+
+  e2e:
+    name: End-to-end tests
+    needs: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    services:
+      # Same ports and development credentials as docker-compose.yml and .env.example.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: proofloop_admin
+          POSTGRES_PASSWORD: proofloop_password
+          POSTGRES_DB: proofloop_qa
+        ports: ["5433:5432"]
+        options: >-
+          --health-cmd "pg_isready -U proofloop_admin -d proofloop_qa"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6380:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: proofloop-qa/package-lock.json
+      - name: Create .env with generated secrets
+        run: |
+          sed -e "s|^JWT_SECRET=.*|JWT_SECRET=\"$(openssl rand -hex 32)\"|" \
+              -e "s|^ENCRYPTION_KEY=.*|ENCRYPTION_KEY=\"$(openssl rand -hex 32)\"|" \
+              .env.example > .env
+      - run: npm ci
+      - run: npm run db:generate
+      - name: Migrations apply to an empty database
+        run: npx prisma migrate deploy --schema=packages/prisma/schema.prisma
+      - name: Migrations match schema.prisma
+        run: npx prisma migrate diff --exit-code --from-schema-datasource packages/prisma/schema.prisma --to-schema-datamodel packages/prisma/schema.prisma
+      - run: npx playwright install --with-deps chromium
+      # The script creates its own database (proofloop_e2e_<slot>) on the same server.
+      - run: node scripts/e2e.mjs
+      - name: Upload the Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            proofloop-qa/apps/web/playwright-report
+            proofloop-qa/apps/web/test-results
+          retention-days: 7
+
+  containers:
+    name: Production images
+    needs: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Placeholders: the images are built, never started or pushed.
+      POSTGRES_PASSWORD: ci-placeholder
+      REDIS_PASSWORD: ci-placeholder
+      ENCRYPTION_KEY: ci-placeholder
+      JWT_SECRET: ci-placeholder
+      FRONTEND_URL: http://localhost:8080
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: docker compose -f docker-compose.prod.yml --profile automation config --quiet
+      - run: docker compose -f docker-compose.prod.yml --profile automation build

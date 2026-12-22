@@ -418,6 +418,19 @@ test.describe('Password and sessions', () => {
   });
 });
 
+test('names_overTheLimit_answer400OnRegistrationAndAcceptance', async () => {
+  const tooLong = { firstName: 'f'.repeat(51), lastName: 'l'.repeat(51), password: PASSWORD };
+  const { token } = await invite('longname');
+
+  const registered = await anon.post('auth/register', { data: { ...tooLong, email: emailOf('long'), organizationName: 'o'.repeat(101) } });
+  const accepted = await anon.post('invitations/accept', { data: { ...tooLong, token } });
+
+  expect(registered.status()).toBe(400);
+  expect(Object.keys((await registered.json()).details).sort()).toEqual(['firstName', 'lastName', 'organizationName']);
+  expect(accepted.status()).toBe(400);
+  expect(Object.keys((await accepted.json()).details).sort()).toEqual(['firstName', 'lastName']);
+});
+
 test.describe('Audit log', () => {
   const query = (params: Record<string, string>) => `organization/audit-logs?${new URLSearchParams(params)}`;
 

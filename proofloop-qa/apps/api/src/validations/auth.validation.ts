@@ -6,18 +6,21 @@ const email = z.string().trim().toLowerCase().email('Invalid email address');
 /** Policy for every NEW password. Login accepts any value so that older passwords keep working. */
 export const newPasswordField = z.string().superRefine((password, ctx) => {
   const message = passwordIssue(password);
-  if (message) ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+  if (message) ctx.addIssue({ code: 'custom', message });
 });
 
 export const PASSWORD_IS_EMAIL = 'Password must be different from your email address';
+
+export const firstNameField = z.string().trim().min(1, 'First name is required').max(50, 'First name must be at most 50 characters');
+export const lastNameField = z.string().trim().min(1, 'Last name is required').max(50, 'Last name must be at most 50 characters');
 
 export const registerSchema = z
   .object({
     email,
     password: newPasswordField,
-    firstName: z.string().trim().min(1, 'First name is required'),
-    lastName: z.string().trim().min(1, 'Last name is required'),
-    organizationName: z.string().trim().min(1, 'Organization name is required'),
+    firstName: firstNameField,
+    lastName: lastNameField,
+    organizationName: z.string().trim().min(1, 'Organization name is required').max(100, 'Organization name must be at most 100 characters'),
   })
   .refine((data) => !isPasswordSameAsEmail(data.password, data.email), { message: PASSWORD_IS_EMAIL, path: ['password'] });
 

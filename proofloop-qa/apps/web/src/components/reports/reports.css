@@ -1,0 +1,109 @@
+/*
+ * Chart colours of the reports. The four series steps and the four ordered severity steps were
+ * checked per theme for colour blindness and contrast on the card surfaces.
+ */
+.report-page {
+  --viz-manual: #257de0;
+  --viz-automation: #f47230;
+  --viz-api-collection: #00b894;
+  --viz-api-adhoc: #f2a600;
+  --viz-critical: #0e3d7e;
+  --viz-high: #2370cd;
+  --viz-medium: #519ced;
+  --viz-low: #84b9f3;
+  --viz-good: #008a17;
+  --viz-bad: #dc3c3d;
+  page: report;
+}
+
+@media screen {
+  .dark .report-page {
+    --viz-manual: #338ced;
+    --viz-automation: #e76624;
+    --viz-api-collection: #00a888;
+    --viz-api-adhoc: #d28e05;
+    --viz-critical: #cce3fd;
+    --viz-high: #84b9f3;
+    --viz-medium: #338ced;
+    --viz-low: #1757ac;
+    --viz-good: #0aac23;
+    --viz-bad: #eb6263;
+  }
+}
+
+@page report {
+  size: A4;
+  margin: 14mm;
+}
+
+/* This file stays loaded after leaving the page, so every rule is tied to .report-page. */
+@media print {
+  /* Paper is white, whatever the theme on screen. */
+  html.dark:has(.report-page) {
+    --background: #ffffff;
+    --foreground: #020617;
+    --primary: #3b82f6;
+    --border: #e2e8f0;
+    --popover: #ffffff;
+    --popover-foreground: #020617;
+    --sidebar: #ffffff;
+    --sidebar-foreground: #475569;
+    --sidebar-accent: #f1f5f9;
+    color-scheme: light;
+  }
+
+  body:has(.report-page) {
+    background: #ffffff;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  /* The app frame scrolls inside a fixed height; on paper the content must flow over the pages. */
+  body:has(.report-page) aside,
+  body:has(.report-page) header:not(.report-page header),
+  .report-page .report-screen-only {
+    display: none !important;
+  }
+
+  body:has(.report-page) :has(.report-page) {
+    display: block;
+    position: static;
+    width: auto;
+    height: auto;
+    padding: 0;
+    overflow: visible;
+  }
+
+  .report-page .report-keep,
+  .report-page tr {
+    break-inside: avoid;
+  }
+
+  .report-page h2 {
+    break-after: avoid;
+  }
+
+  .report-page thead {
+    display: table-header-group;
+  }
+
+  .report-page .report-scroll {
+    max-height: none;
+    overflow: visible;
+  }
+
+  /*
+   * The chart was measured for the screen; its viewBox lets it scale to the paper. The element
+   * between container and chart is 0 pixels wide by design of recharts, so it needs a size too.
+   */
+  .report-page .recharts-responsive-container,
+  .report-page .recharts-responsive-container > div,
+  .report-page .recharts-wrapper,
+  .report-page svg.recharts-surface {
+    width: 100% !important;
+  }
+
+  .report-page .recharts-tooltip-wrapper {
+    display: none;
+  }
+}

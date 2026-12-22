@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const POLL_MS = 1000;
+const STALE_MS = 60_000;
 let ticketCounter = 0;
 
 /** Holds a loopback port as a mutex: the OS frees it when the process dies, so locks never go stale. */
@@ -18,32 +19,31 @@ function tryLock(port) {
   });
 }
 
-function isAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === 'EPERM'; // exists, but belongs to another user
-  }
-}
-
-/** Tickets of living processes, oldest first. Names sort by arrival: <time>-<counter>-<pid>. */
+/**
+ * Tickets that are still being refreshed, oldest first (names sort by arrival). A killed process stops
+ * refreshing. Checking its process ID instead is not safe: Windows reuses IDs quickly.
+ */
 function waitingTickets(dir) {
+  const oldest = Date.now() - STALE_MS;
   return fs
     .readdirSync(dir)
-    .filter((name) => isAlive(Number(name.split('-')[2])))
+    .filter((name) => (fs.statSync(path.join(dir, name), { throwIfNoEntry: false })?.mtimeMs ?? 0) > oldest)
     .sort();
 }
 
-/** Waits, first come first served, for one of `count` machine-wide slots. Returns { slot, release }. */
-export async function acquireSlot(basePort, count) {
+/**
+ * Waits, first come first served, for one of `limit` machine-wide slots. `limit` may be a function: it is
+ * asked again on every attempt. Returns { slot, release }.
+ */
+export async function acquireSlot(basePort, limit) {
   const dir = path.join(os.tmpdir(), `proofloop-slots-${basePort}`);
   fs.mkdirSync(dir, { recursive: true });
   const ticket = `${Date.now()}-${String(ticketCounter++).padStart(4, '0')}-${process.pid}`;
   const file = path.join(dir, ticket);
-  fs.writeFileSync(file, '');
   try {
     for (let announced = false; ; announced = true) {
+      const count = typeof limit === 'function' ? limit() : limit;
+      fs.writeFileSync(file, ''); // refreshes the modification time
       if (waitingTickets(dir).indexOf(ticket) < count) {
         for (let slot = 0; slot < count; slot++) {
           const server = await tryLock(basePort + slot);

@@ -11,9 +11,9 @@ import { useAuth, type User } from '@/contexts/auth-context';
 
 // Mirrors apps/api/src/validations/auth.validation.ts → registerSchema.
 const registerSchema = z.object({
-  firstName: z.string().trim().min(1, 'First name is required'),
-  lastName: z.string().trim().min(1, 'Last name is required'),
-  organizationName: z.string().trim().min(1, 'Organization name is required'),
+  firstName: z.string().trim().min(1, 'First name is required').max(50, 'First name must be at most 50 characters'),
+  lastName: z.string().trim().min(1, 'Last name is required').max(50, 'Last name must be at most 50 characters'),
+  organizationName: z.string().trim().min(1, 'Organization name is required').max(100, 'Organization name must be at most 100 characters'),
   email: z.string().trim().toLowerCase().email('Invalid email address'),
   password: newPasswordSchema,
 });

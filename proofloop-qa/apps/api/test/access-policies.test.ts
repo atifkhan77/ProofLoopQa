@@ -5,6 +5,7 @@ import { generateInvitation, invitationStatus } from '../src/services/access/inv
 import { isPasswordSameAsEmail, passwordIssue } from '../src/services/access/password-policy';
 import { isRoleAbove, lowerRole } from '../src/services/access/roles';
 import { registerSchema } from '../src/validations/auth.validation';
+import { acceptInvitationSchema } from '../src/validations/invitation.validation';
 
 const now = new Date('2026-12-22T12:00:00Z');
 const past = new Date(now.getTime() - 1);
@@ -40,6 +41,28 @@ describe('password policy', () => {
     });
 
     expect(result.error?.flatten().fieldErrors.password).toHaveLength(1);
+  });
+});
+
+describe('name limits', () => {
+  const names = (first: number, last: number) => ({ firstName: 'f'.repeat(first), lastName: 'l'.repeat(last), password: 'Passw0rd!' });
+  const registration = (first: number, last: number, organization: number) =>
+    registerSchema.safeParse({ ...names(first, last), email: 'ada@example.com', organizationName: 'o'.repeat(organization) });
+
+  it('registerSchema_namesAtTheLimit_areAccepted', () => {
+    expect(registration(50, 50, 100).success).toBe(true);
+  });
+
+  it('registerSchema_namesOverTheLimit_reportEachField', () => {
+    const errors = registration(51, 51, 101).error?.flatten().fieldErrors;
+
+    expect(Object.keys(errors ?? {}).sort()).toEqual(['firstName', 'lastName', 'organizationName']);
+  });
+
+  it('acceptInvitationSchema_names_haveTheSameLimits', () => {
+    expect(acceptInvitationSchema.safeParse({ token: 't', ...names(50, 50) }).success).toBe(true);
+    const errors = acceptInvitationSchema.safeParse({ token: 't', ...names(51, 51) }).error?.flatten().fieldErrors;
+    expect(Object.keys(errors ?? {}).sort()).toEqual(['firstName', 'lastName']);
   });
 });
 

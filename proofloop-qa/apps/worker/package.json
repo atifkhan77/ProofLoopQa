@@ -10,9 +10,10 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@proofloop/evidence-engine": "*",
     "@proofloop/shared": "*",
     "@proofloop/prisma": "*",
-    "bullmq": "^5.81.5",
+    "bullmq": "^6.9.0",
     "dotenv": "^16.4.5",
     "ioredis": "^5.11.1"
   },
@@ -20,6 +21,6 @@
     "@types/node": "^20.14.0",
     "ts-node-dev": "^2.0.0",
     "typescript": "^5.4.0",
-    "vitest": "^3.2.7"
+    "vitest": "^5.1.2"
   }
 }

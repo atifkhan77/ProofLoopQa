@@ -18,6 +18,6 @@ export const createEvaluationSchema = z
     releaseName: z.string().trim().min(1, 'Release name must not be empty').max(100, 'Release name is too long').optional(),
     notify: z.boolean().default(false),
   })
-  .default({});
+  .prefault({});
 
 export type UpsertQualityGateConfigInput = z.infer<typeof upsertQualityGateConfigSchema>;

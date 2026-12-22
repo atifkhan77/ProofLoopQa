@@ -4,21 +4,21 @@ import { REQUIREMENT_STATUSES } from '../services/requirements/status-workflow';
 
 const title = z.string().trim().min(1, 'Title is required').max(300, 'Title must be at most 300 characters');
 const description = z.string().trim().min(1, 'Description is required').max(10_000, 'Description must be at most 10000 characters');
-const priority = z.enum(['HIGH', 'MEDIUM', 'LOW'], { errorMap: () => ({ message: 'Invalid priority' }) });
+const priority = z.enum(['HIGH', 'MEDIUM', 'LOW'], { error: 'Invalid priority' });
 const businessCriticality = z.enum(['CRITICAL', 'HIGH', 'MODERATE', 'LOW'], {
-  errorMap: () => ({ message: 'Invalid criticality' }),
+  error: 'Invalid criticality',
 });
-const status = z.enum(REQUIREMENT_STATUSES, { errorMap: () => ({ message: 'Invalid status' }) });
+const status = z.enum(REQUIREMENT_STATUSES, { error: 'Invalid status' });
 
 const criterionText = z
-  .string({ required_error: 'Acceptance criterion is required' })
+  .string({ error: 'Acceptance criterion is required' })
   .trim()
   .min(1, 'Acceptance criterion is required')
   .max(1000, 'Acceptance criterion must be at most 1000 characters');
 
 export const acceptanceCriterionSchema = z.object({ description: criterionText });
 
-const criteriaList = <T extends z.ZodTypeAny>(item: T) =>
+const criteriaList = <T extends z.ZodType>(item: T) =>
   z.array(item).max(MAX_CRITERIA, `At most ${MAX_CRITERIA} acceptance criteria are allowed`);
 
 export const requirementSchema = z.object({
@@ -61,7 +61,7 @@ export const updateModuleSchema = z.object({
 });
 
 export const deleteModuleQuerySchema = z.object({
-  force: z.enum(['true', 'false'], { errorMap: () => ({ message: 'force must be true or false' }) }).default('false'),
+  force: z.enum(['true', 'false'], { error: 'force must be true or false' }).default('false'),
 });
 
 export type RequirementInput = z.infer<typeof requirementSchema>;

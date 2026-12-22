@@ -9,7 +9,7 @@ const connectionString = z
   .max(2048)
   .superRefine((value, ctx) => {
     const problem = value === '' ? null : connectionStringError(value);
-    if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
+    if (problem) ctx.addIssue({ code: 'custom', message: problem });
   });
 
 /** '' or null removes the connection. */
@@ -45,9 +45,9 @@ export const checkSchema = checkFields
   .superRefine((check, ctx) => {
     const guard = guardQuery(check.query);
     const queryProblem = guard.ok ? guard.isExplain && 'EXPLAIN cannot be used in a check' : `Query rejected: ${guard.reason}`;
-    if (queryProblem) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['query'], message: queryProblem });
+    if (queryProblem) ctx.addIssue({ code: 'custom', path: ['query'], message: queryProblem });
     const expectedProblem = expectedValueError(check.expectation, check.expected);
-    if (expectedProblem) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['expected'], message: expectedProblem });
+    if (expectedProblem) ctx.addIssue({ code: 'custom', path: ['expected'], message: expectedProblem });
   })
   // A value left over from another expectation would be misleading.
   .transform((check) => ({ ...check, expected: check.expectation === 'NO_ROWS' || check.expectation === 'HAS_ROWS' ? null : check.expected }));

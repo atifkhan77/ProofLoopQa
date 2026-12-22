@@ -18,7 +18,7 @@ process.loadEnvFile(path.join(root, '.env'));
 const LOCK_PORT = 45100;
 const LOW_MEMORY_BYTES = 2 * 1024 ** 3;
 // One stack needs about 1 GB: with little memory left, a second one only causes swapping and timeouts.
-const MAX_STACKS = Number(process.env.E2E_MAX_STACKS) || (os.freemem() < LOW_MEMORY_BYTES ? 1 : 2);
+const maxStacks = () => Number(process.env.E2E_MAX_STACKS) || (os.freemem() < LOW_MEMORY_BYTES ? 1 : 2);
 const args = process.argv.slice(2);
 const shardArg = args.find((arg) => arg.startsWith('--shards='));
 const shards = shardArg ? Number(shardArg.split('=')[1]) : 1;
@@ -47,6 +47,8 @@ function slotEnv(slot) {
     VITE_API_URL: `http://localhost:${api}/api`,
     EVIDENCE_STORAGE_DIR: path.join(root, 'storage', `e2e-${slot}`),
     // Deterministic output: a developer's real AI key must not be spent by tests.
+    // ssrf-guard.ts honours SSRF_ALLOWED_TARGETS only with NODE_ENV=test.
+    NODE_ENV: 'test',
     AI_PROVIDER: 'openai',
     AI_API_KEY: '',
   };
@@ -73,7 +75,7 @@ function run(binary, binaryArgs, env, prefix) {
 }
 
 async function runShard(index) {
-  const { slot, release } = await acquireSlot(LOCK_PORT, MAX_STACKS);
+  const { slot, release } = await acquireSlot(LOCK_PORT, maxStacks);
   const env = slotEnv(slot);
   const prefix = shards > 1 ? `[${index}/${shards}] ` : '';
   try {

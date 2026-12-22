@@ -1,4 +1,5 @@
 import { prisma } from '../../db';
+import { percent } from '../../utils/percent';
 import { toCsv, type CsvRow } from './csv';
 
 export interface LatestResult {
@@ -103,7 +104,7 @@ export async function getCoverageGaps(projectId: string) {
 
 /** Rounded down, so 100 always means that nothing is missing. Null without requirements. */
 export const coveragePercent = (total: number, uncovered: number): number | null =>
-  total === 0 ? null : Math.floor(((total - uncovered) / total) * 100);
+  percent(total - uncovered, total);
 
 const CSV_HEADER = [
   'Module', 'Requirement ID', 'Requirement', 'Status', 'Priority', 'Business Criticality', 'Risks',

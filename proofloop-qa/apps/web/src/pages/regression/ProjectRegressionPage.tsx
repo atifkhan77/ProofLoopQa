@@ -13,7 +13,7 @@ import { getProject } from '@/lib/api/projects';
 import { canManageTestCycles } from '@/lib/permissions';
 
 const VIEWS = { suite: 'Suite selection', stability: 'Stability', compare: 'Compare cycles' } as const;
-type View = keyof typeof VIEWS;
+const VIEW_NAMES = Object.keys(VIEWS) as Array<keyof typeof VIEWS>;
 
 /** The view and the compared cycles live in the URL, so a comparison can be shared. */
 export default function ProjectRegressionPage() {
@@ -23,8 +23,7 @@ export default function ProjectRegressionPage() {
   const load = useCallback(() => getProject(projectId), [projectId]);
   const { data: project, error } = useLoad(load);
 
-  const requested = params.get('view') ?? '';
-  const view: View = Object.hasOwn(VIEWS, requested) ? (requested as View) : 'suite';
+  const view = VIEW_NAMES.find((name) => name === params.get('view')) ?? 'suite';
 
   if (error) return <ErrorAlert message={getApiErrorMessage(error, 'Failed to load the project')} />;
   if (!project) {
@@ -51,7 +50,7 @@ export default function ProjectRegressionPage() {
       </div>
 
       <div role="group" aria-label="View" className="flex flex-wrap gap-2">
-        {(Object.keys(VIEWS) as View[]).map((name) => (
+        {VIEW_NAMES.map((name) => (
           <Button
             key={name}
             variant={view === name ? 'secondary' : 'ghost'}

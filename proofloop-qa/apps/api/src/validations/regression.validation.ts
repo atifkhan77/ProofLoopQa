@@ -11,7 +11,7 @@ const ids = (what: string) =>
 
 export const selectionSchema = z.object({
   budget: z
-    .number({ invalid_type_error: 'Budget must be a number', required_error: 'Budget is required' })
+    .number({ error: (issue) => (issue.input === undefined ? 'Budget is required' : 'Budget must be a number') })
     .int('Budget must be a whole number')
     .min(1, 'Budget must be at least 1')
     .max(MAX_BUDGET, `Budget cannot exceed ${MAX_BUDGET}`),
@@ -21,8 +21,8 @@ export const selectionSchema = z.object({
 
 export const compareQuerySchema = z
   .object({
-    base: z.string({ required_error: 'Choose a base cycle' }).trim().min(1, 'Choose a base cycle'),
-    target: z.string({ required_error: 'Choose a cycle to compare' }).trim().min(1, 'Choose a cycle to compare'),
+    base: z.string({ error: 'Choose a base cycle' }).trim().min(1, 'Choose a base cycle'),
+    target: z.string({ error: 'Choose a cycle to compare' }).trim().min(1, 'Choose a cycle to compare'),
   })
   .refine(({ base, target }) => base !== target, { path: ['target'], message: 'Choose two different cycles' });
 

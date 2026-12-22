@@ -1,7 +1,5 @@
+import { percent } from '../../utils/percent';
 import type { DefectCount, LastRun, ProjectRow, RequirementCount, ResultCount } from './types';
-
-/** Rounded down, so 100 always means "all of them". Null when there is nothing to measure. */
-export const percentOf = (part: number, total: number): number | null => (total === 0 ? null : Math.floor((part * 100) / total));
 
 export interface DashboardRows {
   projects: ProjectRow[];
@@ -14,7 +12,7 @@ export interface DashboardRows {
 
 const byProject = <T extends { projectId: string }>(rows: T[]) => new Map(rows.map((row) => [row.projectId, row]));
 
-const ratio = (part: number, total: number) => ({ percent: percentOf(part, total), part, total });
+const ratio = (part: number, total: number) => ({ percent: percent(part, total), part, total });
 
 /** Joins the grouped rows per project, keeping the order of `projects`. */
 export function buildProjectSummaries(rows: DashboardRows) {

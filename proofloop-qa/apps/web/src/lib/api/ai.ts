@@ -60,29 +60,6 @@ export interface CoverageSuggestions {
   requirements: RequirementCoverage[];
 }
 
-export interface RootCauseAnalysisResult {
-  hypothesis: string;
-  likelyCulprit: string;
-  severityAssessment: string;
-  suggestedRemediation: string;
-}
-
-export interface DefectRootCauseResponse {
-  defectId: string;
-  bugId: string;
-  hypothesis?: string;
-  analysis?: RootCauseAnalysisResult;
-  cached?: boolean;
-}
-
-export interface ExecutionRootCauseResponse {
-  executionId: string;
-  runId: string;
-  status: string;
-  hypothesis?: string;
-  analysis?: RootCauseAnalysisResult;
-}
-
 export const generateTestCases = async (
   requirementId: string,
   autoSave = false,
@@ -108,24 +85,5 @@ export const getAiStatus = async (): Promise<AiStatus> => {
 /** Every requirement of the project with its test gap, biggest gap first. */
 export const getCoverageSuggestions = async (projectId: string): Promise<CoverageSuggestions> => {
   const res = await api.get<CoverageSuggestions>(`/projects/${encodeURIComponent(projectId)}/ai/coverage-suggestions`);
-  return res.data;
-};
-
-export const getDefectRootCause = async (
-  defectId: string,
-  refresh = false,
-): Promise<DefectRootCauseResponse> => {
-  const res = await api.get<DefectRootCauseResponse>(
-    `/defects/${encodeURIComponent(defectId)}/root-cause${refresh ? '?refresh=true' : ''}`,
-  );
-  return res.data;
-};
-
-export const getExecutionRootCause = async (
-  executionId: string,
-): Promise<ExecutionRootCauseResponse> => {
-  const res = await api.get<ExecutionRootCauseResponse>(
-    `/automation/executions/${encodeURIComponent(executionId)}/root-cause`,
-  );
   return res.data;
 };

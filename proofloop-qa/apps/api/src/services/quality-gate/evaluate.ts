@@ -1,3 +1,4 @@
+import { percent } from '../../utils/percent';
 import { currentScoreOf, type ScoredRisk } from '../risks/scoring';
 
 /** Thresholds of the gate. The two minimums are percentages; 0 = not enforced. */
@@ -60,9 +61,6 @@ const MAX_NAMED_RISKS = 3;
 const CRITICAL_RISK_SCORE = 12;
 const NO_DATA = 'No data';
 
-/** Rounded down, so that 100 always means "all" and a rate never reaches a minimum by rounding. */
-const rate = (part: number, total: number): number | null => (total === 0 ? null : Math.floor((part * 100) / total));
-
 /** Risks a release decision has to look at. Impact counts on its own: rare but severe is still severe. */
 const isReleaseCritical = (risk: GateRisk) =>
   risk.level === 'CRITICAL' || risk.level === 'HIGH' || risk.impact >= 4 || risk.riskScore >= CRITICAL_RISK_SCORE;
@@ -88,7 +86,7 @@ function measure(snapshot: GateSnapshot) {
   return {
     unhandledRisks,
     metrics: {
-      requirementCoverageRate: rate(requirements.covered, requirements.total),
+      requirementCoverageRate: percent(requirements.covered, requirements.total),
       totalRequirements: requirements.total,
       coveredRequirements: requirements.covered,
       activeCriticalDefects: activeDefects.critical,
@@ -96,7 +94,7 @@ function measure(snapshot: GateSnapshot) {
       criticalRisksCovered: unhandledRisks.length === 0,
       totalCriticalRisks: criticalRisks.length,
       unhandledCriticalRisks: unhandledRisks.length,
-      overallPassRate: rate(passed, executed),
+      overallPassRate: percent(passed, executed),
       totalTestCases: snapshot.totalTestCases,
       executedTestCases: executed,
       passedTestCases: passed,

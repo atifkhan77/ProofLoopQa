@@ -77,7 +77,7 @@ export async function triggerRun(user: AuthUser, automationProject: AutomationPr
   return run;
 }
 
-/** Newest first. `logs` and `results` are omitted (up to ~64 KB each): fetch them per run. */
+/** Newest first. `logs`, `results` (up to ~64 KB each) and the stored analysis are omitted: fetch them per run. */
 export async function listRuns(automationProjectId: string, filters: RunFilters) {
   const where: Prisma.AutomationExecutionWhereInput = {
     automationProjectId,
@@ -90,7 +90,7 @@ export async function listRuns(automationProjectId: string, filters: RunFilters)
     prisma.automationExecution.findMany({
       where,
       include: environmentName,
-      omit: { logs: true, results: true },
+      omit: { logs: true, results: true, rootCauseAnalysis: true },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: filters.limit,
       skip: filters.offset,

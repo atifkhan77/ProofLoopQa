@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 const scale = (label: string) =>
   z
-    .number({ invalid_type_error: `${label} is required` })
+    .number({ error: `${label} is required` })
     .int('Must be a whole number')
     .min(1, `${label} must be at least 1`)
     .max(5, `${label} cannot exceed 5`);

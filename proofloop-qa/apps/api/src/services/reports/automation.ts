@@ -1,4 +1,5 @@
-import { percent, sum } from './numbers';
+import { percent } from '../../utils/percent';
+import { sum } from './numbers';
 
 export interface TestCaseRow {
   moduleId: string | null;

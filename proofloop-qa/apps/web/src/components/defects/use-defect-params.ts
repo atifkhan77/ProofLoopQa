@@ -20,11 +20,14 @@ export function useDefectParams() {
     return result;
   }, [params]);
 
-  /** undefined or '' removes a parameter. Call it once per event: calls in one tick do not add up. */
+  /**
+   * undefined or '' removes a parameter. Starts from the address bar: the router's own value is that
+   * of the last finished render, so two quick changes would undo each other.
+   */
   const update = useCallback(
     (patch: ParamPatch, options?: { replace?: boolean }) =>
-      setParams((current) => {
-        const next = new URLSearchParams(current);
+      setParams(() => {
+        const next = new URLSearchParams(window.location.search);
         for (const [key, value] of Object.entries(patch)) {
           if (value) next.set(key, value);
           else next.delete(key);

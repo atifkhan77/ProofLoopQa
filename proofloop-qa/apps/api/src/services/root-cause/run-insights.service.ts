@@ -56,6 +56,7 @@ async function loadDigests(ids: readonly string[]): Promise<RunDigest[]> {
         environmentId: true,
         results: true,
         logs: true,
+        rootCauseHypothesis: true,
         automationProject: { select: { id: true, name: true } },
       },
     });
