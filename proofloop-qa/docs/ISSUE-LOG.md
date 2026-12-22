@@ -56,7 +56,7 @@ After editing this log, update `packages/prisma/scripts/seed-issue-log.cjs` and 
 | ENV-11 | ✅ | Env | `Start-Process npx` fails on Windows (`.cmd`). | Start Vite via `node node_modules/vite/bin/vite.js`. |
 | ENV-12 | ✅ | Env | `tsc` does not delete stale output; renamed `requirement.routes.ts` left `dist/routes/requirement.routes.js`. | Deleted manually. Clean `dist/` after renames. |
 | ENV-13 | ✅ | Impl | Vite bundle > 500 kB warning. | Route-level `React.lazy` + `Suspense` (shell keeps its own Suspense). |
-| ENV-14 | ⚠️ | Env | `npm audit` reports vulnerabilities. | Reviewed 2026-11-12: 4 high. `zod` <4.6.6 (memory exhaustion on oversized constrained collections; fix = zod 4, breaking; exposure limited by the 1 MB body limit) and `prisma` CLI via `@prisma/config` → `deepmerge-ts` (dev tooling only; fix = Prisma 7, which ENV-01 rejected). Accepted until a planned zod 4 / Prisma 7 migration. |
+| ENV-14 | ✅ | Env | `npm audit` reports vulnerabilities. | Reviewed 2026-11-12: 4 high. `zod` <4.6.6 (memory exhaustion on oversized constrained collections; fix = zod 4, breaking; exposure limited by the 1 MB body limit) and `prisma` CLI via `@prisma/config` → `deepmerge-ts` (dev tooling only; fix = Prisma 7, which ENV-01 rejected). Accepted until a planned zod 4 / Prisma 7 migration. **Fixed 2026-12-22:** Upgraded vitest 5, bullmq 6, zod 4 and vite; Prisma stays on 6 with overrides for deepmerge-ts and effect. `npm audit`: 0 vulnerabilities. |
 | ENV-15 | ✅ | Env | Playwright 1.64.1 expected Chromium build 1248; machine had 1243 (`Executable doesn't exist`). | Temporarily pointed at installed Chromium; `create-playwright` later installed build 1248. |
 | ENV-16 | ⚠️ | Env | Early browser check of the Vite dev server timed out (`The operation has timed out.`); routing/themes untested in a browser at that point. | Never diagnosed (assumed first-run dependency optimisation). Later e2e suite runs the dev server fine. |
 | ENV-17 | ✅ | Spec | Paste's `npm install zod` would install zod v4; API uses 3.25.76. | Pinned `zod@^3` (compatible with `@hookform/resolvers` 7). |
@@ -113,7 +113,7 @@ After editing this log, update `packages/prisma/scripts/seed-issue-log.cjs` and 
 | DATA-10 | ✅ | Spec | **Security (XSS):** `z.string().url()` accepts `javascript:` / `file:` URLs. | `safeUrlSchema` (http/https only) used for repository and environment `baseUrl`. |
 | DATA-11 | ✅ | Spec | Risk score/level could be sent by client. | Computed server-side; client values ignored (tested). |
 | DATA-12 | ⚠️ | Spec | IDs sort lexically (`REQ-10` before `REQ-2`). | By design; use zero-padded IDs (`REQ-010`). |
-| DATA-13 | ⚠️ | Spec | Standalone test cases are not in the Traceability Matrix. | By design (RTM measures requirement coverage); planned for Reports (Module 13). |
+| DATA-13 | ✅ | Spec | Standalone test cases are not in the Traceability Matrix. | By design (RTM measures requirement coverage); planned for Reports (Module 13). **Fixed 2026-12-22:** Traceability lists test cases without a requirement separately. |
 | DATA-14 | ✅ | Spec | Paste's `Risk` model dropped `@@index([requirementId])`. | Index kept. |
 | DATA-15 | ✅ | Spec | Paste's `getRequirements` 500 handler did not log the error (errors would vanish). | `handleError()` logs and returns 500. |
 

@@ -67,9 +67,9 @@ const ISSUES = [
   ['ENV-13', 'LOW', 'CLOSED', 'Vite bundle > 500 kB warning',
     'npm run build -w @proofloop/web.', 'No chunk-size warning.', 'Chunk larger than 500 kB warning.',
     'Route-level React.lazy + Suspense (shell keeps its own Suspense).'],
-  ['ENV-14', 'MEDIUM', 'OPEN', 'npm audit reports vulnerabilities',
+  ['ENV-14', 'MEDIUM', 'CLOSED', 'npm audit reports vulnerabilities',
     'Run npm audit at repo root.', 'No known vulnerabilities.', 'Vulnerabilities reported.',
-    'Reviewed 2026-11-12: 4 high (zod <4.6.6 memory exhaustion; prisma CLI -> deepmerge-ts). Fixes are breaking (zod 4 / Prisma 7); accepted until a planned migration. zod exposure limited by the 1 MB body limit.'],
+    'Fixed 2026-12-22: Upgraded vitest 5, bullmq 6, zod 4 and vite; Prisma stays on 6 with overrides for deepmerge-ts and effect. `npm audit`: 0 vulnerabilities.'],
 
   // ---------- Authentication & authorization ----------
   ['AUTH-01', 'CRITICAL', 'CLOSED', 'API crashed on duplicate registration',
@@ -176,9 +176,9 @@ const ISSUES = [
   ['DATA-12', 'LOW', 'OPEN', 'IDs sort lexically (REQ-10 before REQ-2)',
     'Create REQ-2 and REQ-10; list requirements.', 'Numeric order.', 'REQ-10 before REQ-2.',
     'By design; use zero-padded IDs (REQ-010).'],
-  ['DATA-13', 'LOW', 'OPEN', 'Standalone test cases not in Traceability Matrix',
+  ['DATA-13', 'LOW', 'CLOSED', 'Standalone test cases not in Traceability Matrix',
     'Create a test case without a requirement; open the RTM.', 'Visible somewhere in coverage.', 'Not shown.',
-    'By design (RTM measures requirement coverage); planned for Reports (Module 13).'],
+    'Fixed 2026-12-22: Traceability lists test cases without a requirement separately.'],
 
   // ---------- Routing & API wiring ----------
   ['ROUTE-01', 'HIGH', 'CLOSED', 'Router-level auth on /api mounts returned 401 for /api/health',
