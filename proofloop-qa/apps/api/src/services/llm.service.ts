@@ -1,13 +1,6 @@
 import { UNTRUSTED_NOTICE, wrapUntrusted } from './ai/untrusted';
 import { completeText, isLlmConfigured } from './llm-client';
 
-export interface RootCauseAnalysisResult {
-  hypothesis: string;
-  likelyCulprit: string;
-  severityAssessment: string;
-  suggestedRemediation: string;
-}
-
 // ---------- Playwright script generation ----------
 
 export interface ScriptSourceTestCase {
@@ -133,62 +126,4 @@ export async function generatePlaywrightScript(tc: ScriptSourceTestCase): Promis
     return { ...template, warning: 'AI output was not a valid Playwright spec; a template was generated instead.' };
   }
   return { code: code.endsWith('\n') ? code : `${code}\n`, source: 'AI', model: answer.model };
-}
-
-/**
- * Generates an automated Root Cause Hypothesis from a failed execution or stack trace.
- */
-export async function analyzeRootCause(errorDetails: {
-  title?: string;
-  errorMessage?: string;
-  stackTrace?: string;
-  httpStatus?: number;
-  url?: string;
-}): Promise<RootCauseAnalysisResult> {
-  const msg = errorDetails.errorMessage || errorDetails.title || 'Unknown failure';
-  const stack = errorDetails.stackTrace || '';
-  const status = errorDetails.httpStatus;
-
-  if (status === 404) {
-    return {
-      hypothesis: 'Resource not found at target destination or route unmapped.',
-      likelyCulprit: 'API Routing / Resource Identification',
-      severityAssessment: 'HIGH',
-      suggestedRemediation: 'Verify URL parameter encoding and verify database record existence before executing request.',
-    };
-  }
-
-  if (status === 401 || status === 403) {
-    return {
-      hypothesis: 'Authentication or RBAC permission barrier rejected execution.',
-      likelyCulprit: 'Access Control / Token Expiry',
-      severityAssessment: 'CRITICAL',
-      suggestedRemediation: 'Check token validity, renew JWT header, and verify required role permissions.',
-    };
-  }
-
-  if (status && status >= 500) {
-    return {
-      hypothesis: 'Unhandled server exception or downstream database connection drop.',
-      likelyCulprit: 'Backend Service Fault',
-      severityAssessment: 'CRITICAL',
-      suggestedRemediation: 'Inspect backend error logs, verify database connection pooling, and add defensive error handling.',
-    };
-  }
-
-  if (msg.toLowerCase().includes('timeout') || stack.toLowerCase().includes('timeout')) {
-    return {
-      hypothesis: 'Operation timed out waiting for DOM element or external HTTP socket response.',
-      likelyCulprit: 'Network Latency / Slow DOM Rendering',
-      severityAssessment: 'MEDIUM',
-      suggestedRemediation: 'Increase explicit assertion timeout or check target server responsiveness.',
-    };
-  }
-
-  return {
-    hypothesis: `Failure occurred during execution: "${msg}". Analysis indicates potential assertion or schema mismatch.`,
-    likelyCulprit: 'Data Contract or Assertion Assertion Rule',
-    severityAssessment: 'HIGH',
-    suggestedRemediation: 'Inspect request payload schema and verify test preconditions match current environment data.',
-  };
 }

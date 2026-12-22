@@ -5,7 +5,7 @@ import { REDACTED } from '../../utils/redact';
  * the application under test or a person wrote into the text. Every quantifier is bounded or runs
  * over a character class that cannot restart inside itself, so the cost stays linear.
  */
-const NAME = '(?:token|secret|passw(?:or)?d|passphrase|api[-_]?key|access[-_]?key|private[-_]?key|authorization|credentials?|session[-_]?id)';
+const NAME = '(?:token|secret|passw(?:or)?d|passphrase|api[-_]?key|access[-_]?key|private[-_]?key|credentials?|session[-_]?id)';
 const ASSIGNED = new RegExp(
   `(${NAME}[\\w-]{0,40}(?:\\\\?["'])?[ \\t]{0,3}[:=][ \\t]{0,3})(\\\\?"[^"\\n]{0,500}"|'[^'\\n]{0,500}'|[^\\s"',;&]+)`,
   'gi',
@@ -13,7 +13,8 @@ const ASSIGNED = new RegExp(
 
 const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----[\s\S]{0,8000}?(?:-----END [A-Z ]{0,30}PRIVATE KEY-----|$)/g, REDACTED],
-  [/\b(bearer|basic)[ \t]{1,3}[\w.~+/=-]{6,}/gi, `$1 ${REDACTED}`],
+  [/(authorization(?:\\?["'])?[ \t]{0,3}[:=][ \t]{0,3}(?:\\?["'])?)[^\n"'\\]+/gi, `$1${REDACTED}`],
+  [/\b(bearer)[ \t]{1,3}[\w.~+/=-]{8,}/gi, `$1 ${REDACTED}`],
   [/(?<![\w-])eyJ[\w-]+\.[\w-]+(?:\.[\w-]*)?/g, REDACTED],
   [/((?:set-)?cookie["']?[ \t]{0,3}[:=][ \t]{0,3})[^\n]+/gi, `$1${REDACTED}`],
   [/(:\/\/)[^\s/@:"']{1,200}:[^\s/@"']{1,200}@/g, `$1${REDACTED}@`],

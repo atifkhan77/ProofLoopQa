@@ -4,8 +4,6 @@ import {
   generateTestCases,
   getAiStatus,
   getCoverageSuggestions,
-  getRootCauseForDefect,
-  getRootCauseForExecution,
   saveTestCaseDrafts,
 } from '../controllers/ai.controller';
 import { generationRateLimiter } from '../services/ai/generation-limiter';
@@ -19,30 +17,5 @@ router.get('/projects/:projectId/ai/coverage-suggestions', authenticate, getCove
 router.post('/requirements/:requirementId/ai/generate-test-cases', authenticate, writers, generationRateLimiter, generateTestCases);
 router.post('/ai/generate-test-cases', authenticate, writers, generationRateLimiter, generateTestCases);
 router.post('/requirements/:requirementId/ai/test-cases', authenticate, writers, saveTestCaseDrafts);
-
-// Root Cause Analyzer
-router.get(
-  '/defects/:defectId/root-cause',
-  authenticate,
-  getRootCauseForDefect
-);
-
-router.get(
-  '/automation/executions/:executionId/root-cause',
-  authenticate,
-  getRootCauseForExecution
-);
-
-router.get(
-  '/ai/root-cause/defect/:defectId',
-  authenticate,
-  getRootCauseForDefect
-);
-
-router.get(
-  '/ai/root-cause/execution/:executionId',
-  authenticate,
-  getRootCauseForExecution
-);
 
 export default router;

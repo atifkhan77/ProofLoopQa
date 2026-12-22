@@ -49,7 +49,9 @@ export const canCreateApiToken = (role: string | undefined) => !!role && ['ADMIN
 export const canManageIntegrations = (role: string | undefined) => !!role && INTEGRATION_MANAGERS.includes(role);
 export const canManageDatabaseConnection = (role: string | undefined) => !!role && DATABASE_CONNECTION_MANAGERS.includes(role);
 export const canQueryDatabase = (role: string | undefined) => !!role && DATABASE_QUERY_RUNNERS.includes(role);
-export const canManageTestCycles =(role: string | undefined) => !!role && TEST_CYCLE_WRITERS.includes(role);
+export const canManageTestCycles = (role: string | undefined) => !!role && TEST_CYCLE_WRITERS.includes(role);
+/** test-cycle.routes.ts `leadsOrAdmins`: deleting a cycle deletes its recorded results. */
+export const canDeleteTestCycle = (role: string | undefined) => !!role && ['ADMIN', 'QA_LEAD'].includes(role);
 /** quality-gate.routes.ts `leadsAndAdmins` (thresholds) and `writers` (saved evaluations, Slack). */
 export const canConfigureQualityGate = (role: string | undefined) => !!role && ['ADMIN', 'QA_LEAD'].includes(role);
 export const canSaveGateEvaluation = (role: string | undefined) => !!role && ['ADMIN', 'QA_LEAD', 'QA_ENGINEER'].includes(role);
