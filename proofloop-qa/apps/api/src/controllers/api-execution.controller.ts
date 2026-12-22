@@ -1,163 +1,48 @@
 import { Response } from 'express';
-import axios, { type AxiosResponse } from 'axios';
-import { Prisma } from '@proofloop/prisma';
 import { prisma } from '../db';
 import { AuthRequest } from '../middlewares/auth.middleware';
+import { closeStaleRuns, createRun, MAX_RUN_REQUESTS, processRun } from '../services/api-intelligence/collection-run.service';
+import { toExecutionView } from '../services/api-intelligence/execution-view';
+import { executeRequest, findRunEnvironment, toExecutionData, type RunEnvironment } from '../services/api-intelligence/execution.service';
 import { handleError } from '../utils/http-error';
-import {
-  assertSafeUrl,
-  checkRedirect,
-  isSsrfError,
-  safeAgents,
-  InvalidEndpointError,
-  SsrfBlockedError,
-} from '../utils/ssrf-guard';
-import { describeFailure, evaluateAssertions } from '../utils/assertions';
-import { executeApiRequestSchema, type Assertion, type AuthConfig } from '../validations/api-intelligence.validation';
-import { resolveRequest, type ResolvedRequest, type ResolvableEnvironment } from '../utils/variables';
+import { executeApiRequestSchema, startCollectionRunSchema } from '../validations/api-intelligence.validation';
+import { pagingSchema } from '../validations/common.validation';
 
-const TIMEOUT_MS = 10_000;
-/** Responses are held in memory and stored in Postgres: cap them. */
-const MAX_RESPONSE_BYTES = 1024 * 1024;
-const MAX_REDIRECTS = 5;
+const withEnvironmentName = { environment: { select: { name: true } } } as const;
 
-const DNS_NOT_FOUND = new Set(['ENOTFOUND', 'EAI_AGAIN', 'EAI_NONAME', 'EAI_NODATA']);
+/** Loads the chosen environment; `undefined` = a 400 has been sent. '' or omitted = none. */
+async function loadEnvironment(res: Response, environmentId: string | undefined, projectId: string): Promise<RunEnvironment | null | undefined> {
+  if (!environmentId) return null;
+  const environment = await findRunEnvironment(environmentId, projectId);
+  if (environment) return environment;
+  res.status(400).json({ error: 'Validation failed', details: { environmentId: ['Invalid environment for this project'] } });
+  return undefined;
+}
 
 export const executeApiRequest = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const { requestId } = req.params;
     const { environmentId } = executeApiRequestSchema.parse(req.body ?? {});
-
     const apiRequest = await prisma.apiRequest.findFirst({
-      where: { id: requestId, collection: { project: { organizationId: req.user!.organizationId } } },
+      where: { id: req.params.requestId, collection: { project: { organizationId: req.user!.organizationId } } },
       include: { collection: { select: { projectId: true } } },
     });
-
     if (!apiRequest) {
       res.status(404).json({ error: 'API Request not found' });
       return;
     }
 
-    // Environment must belong to the request's PROJECT (not just the org; API-33 / DATA-08).
-    // Variables incl. raw secret values are loaded here, server-side only.
-    let environment: ResolvableEnvironment & { id: string } | null = null;
-    if (environmentId) {
-      environment = await prisma.projectEnvironment.findFirst({
-        where: { id: environmentId, projectId: apiRequest.collection.projectId },
-        select: { id: true, name: true, baseUrl: true, variables: { select: { key: true, value: true, isSecret: true } } },
-      });
-      if (!environment) {
-        res.status(400).json({
-          error: 'Validation failed',
-          details: { environmentId: ['Invalid environment for this project'] },
-        });
-        return;
-      }
-    }
+    const environment = await loadEnvironment(res, environmentId, apiRequest.collection.projectId);
+    if (environment === undefined) return;
 
-    // 1. Resolve {{KEY}} everywhere, then SSRF layer 1 on the FINAL URL (shape, protocol, every address).
-    let url: URL;
-    let resolved: ResolvedRequest;
-    try {
-      resolved = resolveRequest(
-        {
-          endpoint: apiRequest.endpoint,
-          headers: (apiRequest.headers as Record<string, string> | null) ?? {},
-          queryParams: (apiRequest.queryParams as Record<string, string> | null) ?? {},
-          auth: apiRequest.auth as Record<string, unknown> | null,
-          body: apiRequest.body,
-        },
-        environment,
-      );
-      url = await assertSafeUrl(resolved.endpoint);
-    } catch (error) {
-      if (error instanceof InvalidEndpointError) {
-        res.status(400).json({ error: error.message });
-      } else if (error instanceof SsrfBlockedError) {
-        res.status(403).json({ error: error.message });
-      } else if (DNS_NOT_FOUND.has((error as NodeJS.ErrnoException).code ?? '')) {
-        res.status(400).json({ error: 'Endpoint host not found' });
-      } else {
-        throw error;
-      }
+    const outcome = await executeRequest(apiRequest, environment);
+    if (outcome.kind === 'rejected') {
+      res.status(outcome.status).json({ error: outcome.message });
       return;
     }
-
-    // 2. Request config from the RESOLVED parts (fresh copies: stored JSON is never mutated).
-    const headers: Record<string, string> = { ...resolved.headers };
-    const params: Record<string, string> = { ...resolved.queryParams };
-    const auth = resolved.auth as AuthConfig | null;
-
-    if (auth?.type === 'bearer') {
-      headers['Authorization'] = `Bearer ${auth.token}`;
-    } else if (auth?.type === 'basic') {
-      headers['Authorization'] = `Basic ${Buffer.from(`${auth.username}:${auth.password}`).toString('base64')}`;
-    } else if (auth?.type === 'apiKey') {
-      if (auth.in === 'query') params[auth.key] = auth.value;
-      else headers[auth.key] = auth.value;
-    }
-
-    // 3. Execute. SSRF layers 2+3 apply to every connection and redirect hop.
-    const startTime = performance.now();
-    let response: AxiosResponse | undefined;
-    let executionError: string | null = null;
-
-    try {
-      response = await axios.request({
-        method: apiRequest.method,
-        url: url.toString(),
-        headers,
-        params,
-        data: resolved.body ?? undefined,
-        timeout: TIMEOUT_MS,
-        maxContentLength: MAX_RESPONSE_BYTES,
-        // With secrets, never follow redirects: the trusted host could forward custom headers
-        // (e.g. X-API-Key) to another host. The 3xx is returned as the result instead.
-        maxRedirects: resolved.usesSecrets ? 0 : MAX_REDIRECTS,
-        beforeRedirect: checkRedirect,
-        ...safeAgents,
-        proxy: false, // ignore HTTP(S)_PROXY env vars: they would bypass the agents' DNS check
-        validateStatus: () => true, // 4xx/5xx are results to assert on, not errors
-      });
-    } catch (error) {
-      if (isSsrfError(error)) {
-        res.status(403).json({ error: (error as Error).message.startsWith('SSRF Blocked') ? (error as Error).message : 'SSRF Blocked: request was redirected or resolved to a non-public address' });
-        return;
-      }
-      executionError = (error as Error).message; // network error, timeout, oversized response
-    }
-
-    const responseTime = Math.round(performance.now() - startTime);
-
-    // 4. Evaluate assertions (only when a response arrived).
-    let passed = false;
-    let errorMessage = executionError;
-    if (response) {
-      const result = evaluateAssertions(apiRequest.assertions as Assertion[] | null, {
-        status: response.status,
-        headers: response.headers as Record<string, unknown>,
-        data: response.data,
-        responseTime,
-      });
-      passed = result.passed;
-      if (!result.passed) errorMessage = describeFailure(result.failedAssertion);
-    }
-
-    // 5. Record. `data || null` would turn valid bodies 0, false and "" into null.
-    const data: unknown = response?.data;
     const execution = await prisma.apiExecution.create({
-      data: {
-        status: passed ? 'PASSED' : 'FAILED',
-        responseTime,
-        statusCode: response?.status ?? 0,
-        responseBody: data === undefined || data === null ? Prisma.DbNull : (data as Prisma.InputJsonValue),
-        errorMessage,
-        requestId: apiRequest.id,
-        environmentId: environment?.id ?? null,
-      },
-      include: { environment: { select: { name: true } } },
+      data: toExecutionData(apiRequest.id, environment?.id ?? null, outcome.record),
+      include: withEnvironmentName,
     });
-
     res.status(201).json(execution);
   } catch (error) {
     handleError(error, res);
@@ -175,27 +60,135 @@ export const getApiExecution = async (req: AuthRequest, res: Response): Promise<
         id: req.params.executionId,
         request: { collection: { project: { organizationId: req.user!.organizationId } } },
       },
-      include: { environment: { select: { name: true } } },
+      include: withEnvironmentName,
     });
-
     if (!execution) {
       res.status(404).json({ error: 'Execution not found' });
       return;
     }
+    res.json(toExecutionView(execution, req.user!.role));
+  } catch (error) {
+    handleError(error, res);
+  }
+};
 
-    // API-38: VIEWERs see the outcome (status, HTTP code, timing) but not the payload or the
-    // error text (assertion messages quote response values). `!== null`, not truthiness:
-    // falsy bodies (0, false, "") are payload too.
-    if (req.user!.role === 'VIEWER') {
-      res.json({
-        ...execution,
-        responseBody: execution.responseBody !== null ? { _redacted: 'Response body hidden for VIEWER role' } : null,
-        errorMessage: execution.errorMessage !== null ? 'Execution or assertion failed [details redacted for VIEWER]' : null,
-      });
+/** Newest first. Without bodies and headers (up to 1 MB each): GET /api-executions/:id has them. */
+export const getRequestExecutions = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const { limit, offset } = pagingSchema.parse(req.query);
+    const apiRequest = await prisma.apiRequest.findFirst({
+      where: { id: req.params.requestId, collection: { project: { organizationId: req.user!.organizationId } } },
+      select: { id: true },
+    });
+    if (!apiRequest) {
+      res.status(404).json({ error: 'API Request not found' });
       return;
     }
+    const where = { requestId: apiRequest.id };
+    const [total, executions] = await Promise.all([
+      prisma.apiExecution.count({ where }),
+      prisma.apiExecution.findMany({
+        where,
+        omit: { responseBody: true, responseHeaders: true, assertionResults: true },
+        include: withEnvironmentName,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: limit,
+        skip: offset,
+      }),
+    ]);
+    res.setHeader('X-Total-Count', String(total));
+    res.json(executions.map((e) => toExecutionView(e, req.user!.role)));
+  } catch (error) {
+    handleError(error, res);
+  }
+};
 
-    res.json(execution);
+// ---------- Collection runs ----------
+
+const runSummary = {
+  ...withEnvironmentName,
+  triggeredBy: { select: { id: true, firstName: true, lastName: true } },
+} as const;
+
+/** 202: the run continues in the background; GET /api-collection-runs/:runId shows its progress. */
+export const startCollectionRun = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const { environmentId, stopOnFailure } = startCollectionRunSchema.parse(req.body ?? {});
+    const collection = await prisma.apiCollection.findFirst({
+      where: { id: req.params.collectionId, project: { organizationId: req.user!.organizationId } },
+      include: { requests: { orderBy: { sequenceNumber: 'asc' }, take: MAX_RUN_REQUESTS + 1 } },
+    });
+    if (!collection) {
+      res.status(404).json({ error: 'API Collection not found' });
+      return;
+    }
+    if (collection.requests.length === 0) {
+      res.status(400).json({ error: 'This collection has no requests to run' });
+      return;
+    }
+    if (collection.requests.length > MAX_RUN_REQUESTS) {
+      res.status(400).json({ error: `A collection run is limited to ${MAX_RUN_REQUESTS} requests. Split this collection to run it.` });
+      return;
+    }
+    const environment = await loadEnvironment(res, environmentId, collection.projectId);
+    if (environment === undefined) return;
+
+    const run = await createRun(req.user!, collection.id, environment?.id ?? null);
+    void processRun(run, req.user!.organizationId, { requests: collection.requests, environment, stopOnFailure });
+    res.status(202).json({ ...run, requestCount: collection.requests.length });
+  } catch (error) {
+    handleError(error, res);
+  }
+};
+
+export const getCollectionRuns = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const { limit, offset } = pagingSchema.parse(req.query);
+    const collection = await prisma.apiCollection.findFirst({
+      where: { id: req.params.collectionId, project: { organizationId: req.user!.organizationId } },
+      select: { id: true },
+    });
+    if (!collection) {
+      res.status(404).json({ error: 'API Collection not found' });
+      return;
+    }
+    await closeStaleRuns(collection.id);
+    const where = { collectionId: collection.id };
+    const [total, runs] = await Promise.all([
+      prisma.apiCollectionRun.count({ where }),
+      prisma.apiCollectionRun.findMany({
+        where,
+        include: runSummary,
+        orderBy: [{ startedAt: 'desc' }, { id: 'desc' }],
+        take: limit,
+        skip: offset,
+      }),
+    ]);
+    res.setHeader('X-Total-Count', String(total));
+    res.json(runs);
+  } catch (error) {
+    handleError(error, res);
+  }
+};
+
+export const getCollectionRun = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const run = await prisma.apiCollectionRun.findFirst({
+      where: { id: req.params.runId, collection: { project: { organizationId: req.user!.organizationId } } },
+      include: {
+        ...runSummary,
+        executions: {
+          omit: { responseBody: true, responseHeaders: true },
+          include: { request: { select: { name: true, method: true } } },
+          orderBy: { createdAt: 'asc' },
+        },
+      },
+    });
+    if (!run) {
+      res.status(404).json({ error: 'Collection run not found' });
+      return;
+    }
+    res.json({ ...run, executions: run.executions.map((e) => toExecutionView(e, req.user!.role)) });
   } catch (error) {
     handleError(error, res);
   }

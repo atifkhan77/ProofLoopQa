@@ -1,3 +1,4 @@
+import { API_ORIGIN } from './helpers/env';
 import { test, expect, request, type APIRequestContext } from '@playwright/test';
 import { prisma } from '@proofloop/prisma';
 
@@ -15,7 +16,7 @@ import { prisma } from '@proofloop/prisma';
  *  - "E2E " org name + cleanup (defects first: Defect.reporter is Restrict, DEF-02)
  */
 
-const API = 'http://localhost:4000/api/';
+const API = `${API_ORIGIN}/api/`;
 const TOKEN_KEY = 'proofloop-auth-token';
 const runId = Date.now();
 const ORG = `E2E DefTrace ${runId}`;

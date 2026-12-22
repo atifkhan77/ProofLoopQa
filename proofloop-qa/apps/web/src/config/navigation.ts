@@ -30,3 +30,20 @@ export const navigation: NavItem[] = [
   { name: 'Integrations', path: '/integrations', icon: Network, description: 'Jira, CI and tool connections.' },
   { name: 'Settings', path: '/settings', icon: Settings, description: 'Organization, users and preferences.' },
 ];
+
+/** Sidebar entry of each project page (`/projects/:id/<segment>`) and of the detail pages. */
+const SECTION_PATHS: Record<string, string> = {
+  traceability: '/requirements',
+  'quality-gate': '/releases',
+  'test-cycles': '/regression',
+  modules: '/requirements',
+};
+
+/** Path of the sidebar entry a page belongs to, or null (unknown page). */
+export function activeNavPath(pathname: string): string | null {
+  const [first, , projectSection] = pathname.split('/').filter(Boolean);
+  const section = first === 'projects' ? projectSection : first;
+  if (!section) return '/';
+  const path = SECTION_PATHS[section] ?? `/${section}`;
+  return navigation.some((item) => item.path === path) ? path : null;
+}

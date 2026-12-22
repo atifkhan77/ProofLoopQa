@@ -1,3 +1,4 @@
+import { API_ORIGIN } from './helpers/env';
 import { test, expect, request, type APIRequestContext } from '@playwright/test';
 import { prisma } from '@proofloop/prisma';
 
@@ -14,7 +15,7 @@ import { prisma } from '@proofloop/prisma';
  *  - serial mode + "E2E " org names + cleanup (a failing non-serial run repeated beforeAll 4x and left 8 orgs)
  */
 
-const API = 'http://localhost:4000/api/';
+const API = `${API_ORIGIN}/api/`;
 const runId = Date.now();
 const ORG_PREFIX = `E2E ApiSec ${runId}`;
 const RATE_LIMIT = 200; // must match API_EXECUTION_RATE_LIMIT in playwright.config.ts

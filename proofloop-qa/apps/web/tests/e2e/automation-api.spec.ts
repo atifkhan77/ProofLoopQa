@@ -1,3 +1,4 @@
+import { API_ORIGIN } from './helpers/env';
 import { test, expect, request, type APIRequestContext } from '@playwright/test';
 import { prisma, type Role } from '@proofloop/prisma';
 
@@ -8,7 +9,7 @@ import { prisma, type Role } from '@proofloop/prisma';
  * Environments have no API yet, so they are seeded directly via Prisma.
  */
 
-const API = 'http://localhost:4000/api/';
+const API = `${API_ORIGIN}/api/`;
 const runId = Date.now();
 const ORG_PREFIX = `E2E AutoOrg ${runId}`;
 
@@ -161,7 +162,7 @@ test('list: newest first with execution counts; VIEWER can read', async () => {
   expect(res.status()).toBe(200);
   const list = await res.json();
   expect(list.map((a: { name: string }) => a.name)).toEqual(['Regression', 'Smoke Suite']);
-  expect(list.find((a: { name: string }) => a.name === 'Smoke Suite')._count).toEqual({ executions: 7 });
+  expect(list.find((a: { name: string }) => a.name === 'Smoke Suite')._count).toEqual({ executions: 7, scripts: 0 });
 });
 
 // ---------- Executions list ----------
@@ -238,7 +239,7 @@ test('environments list sorted by name; created environment usable for a run', a
   const list = await (await viewer.get(`projects/${project2Id}/environments`)).json();
   expect(list.map((e: { name: string }) => e.name)).toEqual(['DEV', 'QA', 'UAT']);
 
-  const auto2 = await admin.post(`projects/${project2Id}/automation`, { data: { name: 'Env Suite' } });
+  const auto2 = await admin.post(`projects/${project2Id}/automation`, { data: { name: 'Env Suite', repository: 'https://github.com/acme/env-suite' } });
   const qaEnv = list.find((e: { name: string }) => e.name === 'QA');
   const run = await admin.post(`automation/${(await auto2.json()).id}/executions`, { data: { environmentId: qaEnv.id } });
   expect(run.status()).toBe(201);

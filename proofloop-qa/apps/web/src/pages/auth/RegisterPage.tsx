@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { Link, useNavigate } from 'react-router';
 import { AlertCircle, Loader2 } from 'lucide-react';
 import { api } from '@/lib/api-client';
+import { newPasswordSchema } from '@/lib/password-policy';
 import { getApiErrorMessage, getApiStatus } from '@/lib/api-error';
 import { useAuth, type User } from '@/contexts/auth-context';
 
@@ -14,10 +15,7 @@ const registerSchema = z.object({
   lastName: z.string().trim().min(1, 'Last name is required'),
   organizationName: z.string().trim().min(1, 'Organization name is required'),
   email: z.string().trim().toLowerCase().email('Invalid email address'),
-  password: z
-    .string()
-    .min(8, 'Password must be at least 8 characters')
-    .max(72, 'Password must be at most 72 characters'),
+  password: newPasswordSchema,
 });
 
 type RegisterForm = z.infer<typeof registerSchema>;

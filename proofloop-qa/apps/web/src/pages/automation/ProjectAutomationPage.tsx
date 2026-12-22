@@ -1,30 +1,24 @@
 import { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router';
-import { ArrowLeft, Loader2, AlertCircle, PlayCircle, Bot, Globe, History, Plus, FileCode2 } from 'lucide-react';
+import { ArrowLeft, Loader2, AlertCircle, Bot, Globe, Plus } from 'lucide-react';
 import {
   getAutomationProjects,
-  getAutomationExecutions,
+  deleteAutomationProject,
   getEnvironments,
   type AutomationProject,
   type AutomationExecution,
   type Environment,
 } from '@/lib/api/automation';
 import { getProject } from '@/lib/api/projects';
-import { getApiErrorMessage, getApiStatus } from '@/lib/api-error';
-import { canCreateEnvironment, canManageAutomation } from '@/lib/permissions';
+import { getApiStatus } from '@/lib/api-error';
+import { canCreateEnvironment, canDeleteAutomationProject, canManageAutomation } from '@/lib/permissions';
 import { useAuth } from '@/contexts/auth-context';
 import ManageEnvironmentsModal from '@/components/automation/ManageEnvironmentsModal';
 import TriggerExecutionModal from '@/components/automation/TriggerExecutionModal';
-import CreateAutomationProjectModal from '@/components/automation/CreateAutomationProjectModal';
-import ExecutionHistory from '@/components/automation/ExecutionHistory';
+import AutomationProjectCard from '@/components/automation/AutomationProjectCard';
+import AutomationProjectModal from '@/components/automation/AutomationProjectModal';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import ScriptsModal from '@/components/automation/ScriptsModal';
-
-interface HistoryState {
-  open: boolean;
-  isLoading: boolean;
-  error: string | null;
-  executions?: AutomationExecution[];
-}
 
 export default function ProjectAutomationPage() {
   const { projectId } = useParams<{ projectId: string }>();
@@ -37,10 +31,13 @@ export default function ProjectAutomationPage() {
   const [error, setError] = useState<string | null>(null);
 
   const [isEnvModalOpen, setIsEnvModalOpen] = useState(false);
-  const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  /** null = closed, 'new' = create, else the automation project being edited. */
+  const [formTarget, setFormTarget] = useState<AutomationProject | 'new' | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<AutomationProject | null>(null);
   const [triggerTarget, setTriggerTarget] = useState<{ id: string; name: string } | null>(null);
   const [scriptsTarget, setScriptsTarget] = useState<{ id: string; name: string } | null>(null);
-  const [history, setHistory] = useState<Record<string, HistoryState>>({});
+  /** Runs triggered per automation project: a change reloads an open history. */
+  const [reloadKeys, setReloadKeys] = useState<Record<string, number>>({});
 
   const allowAutomation = canManageAutomation(user?.role);
   const allowEnvironments = canCreateEnvironment(user?.role);
@@ -67,58 +64,35 @@ export default function ProjectAutomationPage() {
     fetchData();
   }, [projectId]);
 
-  /** (Re)load run history. Always fetched fresh: the worker changes statuses in the background. */
-  const loadHistory = async (automationProjectId: string) => {
-    setHistory((prev) => ({
-      ...prev,
-      [automationProjectId]: { open: true, isLoading: true, error: null, executions: prev[automationProjectId]?.executions },
-    }));
-    try {
-      const executions = await getAutomationExecutions(automationProjectId);
-      setHistory((prev) => ({ ...prev, [automationProjectId]: { open: true, isLoading: false, error: null, executions } }));
-    } catch (err) {
-      setHistory((prev) => ({
-        ...prev,
-        [automationProjectId]: { open: true, isLoading: false, error: getApiErrorMessage(err, 'Failed to load run history') },
-      }));
-    }
-  };
-
-  const toggleHistory = (automationProjectId: string) => {
-    const current = history[automationProjectId];
-    if (current?.open) {
-      setHistory((prev) => ({ ...prev, [automationProjectId]: { ...current, open: false } }));
-      return;
-    }
-    void loadHistory(automationProjectId);
-  };
-
-  const handleExecutionStarted = (execution: AutomationExecution) => {
-    const id = execution.automationProjectId;
+  const changeCount = (automationProjectId: string, change: Partial<NonNullable<AutomationProject['_count']>>) => {
     setAutomationProjects((prev) =>
-      prev.map((p) => (p.id === id ? { ...p, _count: { executions: (p._count?.executions ?? 0) + 1 } } : p)),
+      prev.map((p) => (p.id === automationProjectId ? { ...p, _count: { executions: 0, scripts: 0, ...p._count, ...change } } : p)),
     );
-    // If history was already loaded, show the new run at the top (newest first, like the API).
-    setHistory((prev) => {
-      const current = prev[id];
-      if (!current?.executions) return prev;
-      return { ...prev, [id]: { ...current, executions: [execution, ...current.executions].slice(0, 50) } };
-    });
   };
 
-  const handleScriptCountChange = (automationProjectId: string, scripts: number) => {
-    setAutomationProjects((prev) =>
-      prev.map((p) => (p.id === automationProjectId ? { ...p, _count: { executions: p._count?.executions ?? 0, scripts } } : p)),
-    );
+  const handleExecutionStarted = ({ automationProjectId: id }: AutomationExecution) => {
+    const executions = automationProjects.find((p) => p.id === id)?._count?.executions ?? 0;
+    changeCount(id, { executions: executions + 1 });
+    setReloadKeys((prev) => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }));
   };
 
   const handleEnvironmentCreated = (env: Environment) => {
     setEnvironments((prev) => [...prev, env].sort((a, b) => a.name.localeCompare(b.name)));
   };
 
-  // Newest first, matching the API's createdAt desc ordering.
-  const handleAutomationProjectCreated = (created: AutomationProject) => {
-    setAutomationProjects((prev) => [{ ...created, _count: { executions: 0, scripts: 0 } }, ...prev]);
+  /** New ones go first, matching the API's createdAt desc ordering. */
+  const handleAutomationProjectSaved = (saved: AutomationProject) => {
+    setAutomationProjects((prev) =>
+      prev.some((p) => p.id === saved.id)
+        ? prev.map((p) => (p.id === saved.id ? { ...p, ...saved } : p))
+        : [{ ...saved, _count: { executions: 0, scripts: 0 } }, ...prev],
+    );
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    await deleteAutomationProject(deleteTarget.id);
+    setAutomationProjects((prev) => prev.filter((p) => p.id !== deleteTarget.id));
   };
 
   if (isLoading) {
@@ -154,7 +128,7 @@ export default function ProjectAutomationPage() {
           <h1 className="text-2xl font-bold tracking-tight text-foreground">Automation Lab</h1>
           <p className="mt-1 text-sm text-sidebar-foreground">Generate Playwright scripts from test cases, then run them with your repository's tests in a Docker sandbox.</p>
         </div>
-        <div className="flex space-x-3">
+        <div className="flex flex-wrap gap-3">
           {allowEnvironments && (
             <button
               type="button"
@@ -167,7 +141,7 @@ export default function ProjectAutomationPage() {
           {allowAutomation && (
             <button
               type="button"
-              onClick={() => setIsCreateModalOpen(true)}
+              onClick={() => setFormTarget('new')}
               className="flex items-center rounded-md bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90"
             >
               <Plus className="mr-2 h-4 w-4" aria-hidden="true" /> New Automation Project
@@ -180,85 +154,24 @@ export default function ProjectAutomationPage() {
         <div className="flex h-64 flex-col items-center justify-center rounded-xl border border-dashed border-border bg-sidebar/50">
           <Bot className="mb-4 h-10 w-10 text-sidebar-foreground opacity-50" />
           <h3 className="text-lg font-medium text-foreground">No Automation Projects</h3>
-          <p className="mt-1 text-sm text-sidebar-foreground">Register a repository to start executing automated tests.</p>
+          <p className="mt-1 text-sm text-sidebar-foreground">{allowAutomation ? 'Create one with a repository or with scripts generated from your test cases.' : 'Nobody has set up automation for this project yet.'}</p>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {automationProjects.map((proj) => {
-            const runs = history[proj.id];
-            const count = proj._count?.executions ?? 0;
-            return (
-              <article key={proj.id} aria-labelledby={`auto-${proj.id}-name`} className="rounded-xl border border-border bg-sidebar p-5 shadow-sm">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex min-w-0 items-center space-x-3">
-                    <div className="rounded-lg bg-primary/10 p-2 text-primary">
-                      <Bot className="h-5 w-5" aria-hidden="true" />
-                    </div>
-                    <div className="min-w-0">
-                      <h3 id={`auto-${proj.id}-name`} className="truncate font-semibold text-foreground">{proj.name}</h3>
-                      <span className="font-mono text-xs text-sidebar-foreground">{proj.framework}</span>
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setScriptsTarget({ id: proj.id, name: proj.name })}
-                    aria-label={`Scripts for ${proj.name}`}
-                    className="flex shrink-0 items-center rounded-md bg-primary/10 px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-primary/20"
-                  >
-                    <FileCode2 className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" /> Scripts ({proj._count?.scripts ?? 0})
-                  </button>
-                  {allowAutomation && (
-                    <button
-                      type="button"
-                      onClick={() => setTriggerTarget({ id: proj.id, name: proj.name })}
-                      aria-label={`Run ${proj.name}`}
-                      className="flex shrink-0 items-center rounded-md bg-green-500/10 px-3 py-1.5 text-xs font-semibold text-green-500 transition-colors hover:bg-green-500/20"
-                    >
-                      <PlayCircle className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" /> Run
-                    </button>
-                  )}
-                  </div>
-                </div>
-
-                {proj.description && <p className="mt-3 text-sm text-sidebar-foreground">{proj.description}</p>}
-
-                {proj.repository && (
-                  <div className="mt-4 truncate rounded-lg border border-border/50 bg-sidebar-accent/30 p-3 font-mono text-xs text-sidebar-foreground">
-                    {proj.repository} {proj.branch && <span className="ml-2 text-primary">@{proj.branch}</span>}
-                  </div>
-                )}
-
-                <div className="mt-5 flex items-center justify-between border-t border-border pt-4 text-sm">
-                  <span className="text-sidebar-foreground">
-                    <History className="mb-0.5 mr-1 inline h-4 w-4" aria-hidden="true" />
-                    {count} {count === 1 ? 'Execution' : 'Executions'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => toggleHistory(proj.id)}
-                    aria-expanded={!!runs?.open}
-                    aria-controls={`auto-${proj.id}-history`}
-                    className="font-medium text-primary hover:underline"
-                  >
-                    {runs?.open ? 'Hide History' : 'View History'}
-                  </button>
-                </div>
-
-                {runs?.open && (
-                  <div id={`auto-${proj.id}-history`} className="mt-4">
-                    <ExecutionHistory
-                      automationProjectName={proj.name}
-                      executions={runs.executions}
-                      isLoading={runs.isLoading}
-                      error={runs.error}
-                      onRefresh={() => void loadHistory(proj.id)}
-                    />
-                  </div>
-                )}
-              </article>
-            );
-          })}
+          {automationProjects.map((proj) => (
+            <AutomationProjectCard
+              key={proj.id}
+              project={proj}
+              environments={environments}
+              canManage={allowAutomation}
+              canDelete={canDeleteAutomationProject(user?.role)}
+              reloadKey={reloadKeys[proj.id] ?? 0}
+              onScripts={() => setScriptsTarget({ id: proj.id, name: proj.name })}
+              onRun={() => setTriggerTarget({ id: proj.id, name: proj.name })}
+              onEdit={() => setFormTarget(proj)}
+              onDelete={() => setDeleteTarget(proj)}
+            />
+          ))}
         </div>
       )}
 
@@ -272,14 +185,22 @@ export default function ProjectAutomationPage() {
         />
       )}
 
-      {projectId && allowAutomation && (
-        <CreateAutomationProjectModal
+      {projectId && formTarget && (
+        <AutomationProjectModal
           projectId={projectId}
-          isOpen={isCreateModalOpen}
-          onClose={() => setIsCreateModalOpen(false)}
-          onSuccess={handleAutomationProjectCreated}
+          project={formTarget === 'new' ? null : formTarget}
+          onClose={() => setFormTarget(null)}
+          onSaved={handleAutomationProjectSaved}
         />
       )}
+
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        title={`Delete ${deleteTarget?.name ?? 'automation project'}?`}
+        description={`This also deletes its ${deleteTarget?._count?.executions ?? 0} run(s) and ${deleteTarget?._count?.scripts ?? 0} script(s), and stops runs in progress. It cannot be undone.`}
+        onConfirm={confirmDelete}
+        onClose={() => setDeleteTarget(null)}
+      />
 
       {projectId && (
         <ScriptsModal
@@ -287,7 +208,7 @@ export default function ProjectAutomationPage() {
           target={scriptsTarget}
           canEdit={allowAutomation}
           onClose={() => setScriptsTarget(null)}
-          onCountChange={handleScriptCountChange}
+          onCountChange={(id, scripts) => changeCount(id, { scripts })}
         />
       )}
 

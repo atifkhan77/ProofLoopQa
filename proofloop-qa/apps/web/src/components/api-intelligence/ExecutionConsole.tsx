@@ -1,5 +1,6 @@
 import { Activity, Clock, Loader2 } from 'lucide-react';
 import type { ApiExecution } from '@/lib/api/api-intelligence';
+import AssertionResults from './AssertionResults';
 
 /** Text for the response pane: strings as-is (HTML, plain text), everything else as JSON. */
 const bodyText = (body: ApiExecution['responseBody']) =>
@@ -61,6 +62,20 @@ export default function ExecutionConsole({ execution }: { execution: ApiExecutio
               <pre aria-label="Response body" className="whitespace-pre-wrap break-all">{bodyText(execution.responseBody)}</pre>
             ) : (
               !execution.errorMessage && <p className="text-sidebar-foreground">Empty response body.</p>
+            )}
+            {!!execution.assertionResults?.length && <AssertionResults results={execution.assertionResults} />}
+            {execution.responseHeaders && (
+              <details>
+                <summary className="cursor-pointer text-xs font-semibold text-foreground">Response headers</summary>
+                <dl className="mt-2 space-y-1 text-xs">
+                  {Object.entries(execution.responseHeaders).map(([name, value]) => (
+                    <div key={name} className="flex gap-2">
+                      <dt className="shrink-0 text-sidebar-foreground">{name}:</dt>
+                      <dd className="min-w-0 break-all">{Array.isArray(value) ? value.join(', ') : String(value)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </details>
             )}
           </>
         )}

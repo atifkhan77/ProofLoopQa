@@ -1,10 +1,11 @@
 import http from 'node:http';
+import { API_ORIGIN, API_PORT, TARGET_PORT } from './env';
 
 /**
- * Local HTTP target for the API execution engine tests. 127.0.0.1:4999 is the ONLY address
+ * Local HTTP target for the API execution engine tests. 127.0.0.1:TARGET_PORT is the ONLY address
  * the API may reach in tests (SSRF_ALLOWED_TARGETS in playwright.config.ts).
  */
-export const TARGET = 'http://127.0.0.1:4999';
+export const TARGET = `http://127.0.0.1:${TARGET_PORT}`;
 
 export function startTarget(): Promise<http.Server> {
   const server = http.createServer((req, res) => {
@@ -39,10 +40,10 @@ export function startTarget(): Promise<http.Server> {
           res.writeHead(302, { location: '/json' });
           return res.end();
         case '/redirect-ip':
-          res.writeHead(302, { location: 'http://127.0.0.1:4000/api/health' });
+          res.writeHead(302, { location: `http://127.0.0.1:${API_PORT}/api/health` });
           return res.end();
         case '/redirect-host':
-          res.writeHead(302, { location: 'http://localhost:4000/api/health' });
+          res.writeHead(302, { location: `${API_ORIGIN}/api/health` });
           return res.end();
         case '/redirect-file':
           res.writeHead(302, { location: 'file:///etc/passwd' });
@@ -52,5 +53,5 @@ export function startTarget(): Promise<http.Server> {
       }
     });
   });
-  return new Promise((resolve) => server.listen(4999, '127.0.0.1', () => resolve(server)));
+  return new Promise((resolve) => server.listen(TARGET_PORT, '127.0.0.1', () => resolve(server)));
 }

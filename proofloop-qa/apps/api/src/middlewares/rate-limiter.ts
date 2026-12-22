@@ -103,3 +103,27 @@ export const registerRateLimiter = rateLimit({
   skip: (req: Request) => process.env.NODE_ENV !== 'production' && isLoopback(req.ip),
   handler: tooMany('Too many sign-ups from this address. Please try again later.'),
 });
+
+/** Public invitation endpoints per IP: each accept costs a bcrypt hash. Loopback as above. */
+export const invitationRateLimiter = rateLimit({
+  store: new RedisFallbackStore('invitation'),
+  windowMs: FIFTEEN_MINUTES,
+  limit: envLimit('AUTH_INVITATION_RATE_LIMIT', 30),
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: (req: Request) => ipKeyGenerator(req.ip ?? ''),
+  skip: (req: Request) => process.env.NODE_ENV !== 'production' && isLoopback(req.ip),
+  handler: tooMany('Too many invitation requests. Please try again later.'),
+});
+
+/** Wrong current passwords per USER: a stolen session must not be usable to guess it. After `authenticate`. */
+export const changePasswordRateLimiter = rateLimit({
+  store: new RedisFallbackStore('change-password'),
+  windowMs: FIFTEEN_MINUTES,
+  limit: envLimit('AUTH_CHANGE_PASSWORD_RATE_LIMIT', 10),
+  skipSuccessfulRequests: true,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: (req: Request) => (req as AuthRequest).user?.id ?? ipKeyGenerator(req.ip ?? ''),
+  handler: tooMany('Too many failed attempts. Please try again in 15 minutes.'),
+});

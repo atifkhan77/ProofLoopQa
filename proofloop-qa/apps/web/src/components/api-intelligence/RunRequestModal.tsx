@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { X, PlayCircle, Loader2, AlertCircle } from 'lucide-react';
 import { executeApiRequest, type ApiExecution } from '@/lib/api/api-intelligence';
-import type { Environment } from '@/lib/api/automation';
+import type { Environment } from '@/lib/api/environments';
 import { getApiErrorMessage } from '@/lib/api-error';
 
 interface RunForm {
@@ -107,7 +107,7 @@ export default function RunRequestModal({ target, environments, environmentsFail
             )}
             {needsBaseUrl && !environmentsFailed && environments.length === 0 && (
               <p className="mt-1 text-xs text-yellow-500">
-                This endpoint uses {'{{baseUrl}}'}, but the project has no environments. Add one in the Automation Lab.
+                This endpoint uses {'{{baseUrl}}'}, but the project has no environments. Add one under Environments.
               </p>
             )}
           </div>

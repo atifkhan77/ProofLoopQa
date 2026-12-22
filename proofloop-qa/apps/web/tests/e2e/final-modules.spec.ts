@@ -1,3 +1,4 @@
+import { API_ORIGIN } from './helpers/env';
 import { test, expect, request, type APIRequestContext } from '@playwright/test';
 import { prisma } from '@proofloop/prisma';
 
@@ -7,7 +8,7 @@ import { prisma } from '@proofloop/prisma';
  * Phase 3: AI QA Brain, Root Cause Analyzer, Evidence Explorer & Database Sentinel
  */
 
-const API = 'http://localhost:4000/api/';
+const API = `${API_ORIGIN}/api/`;
 const TOKEN_KEY = 'proofloop-auth-token';
 const runId = Date.now();
 const ORG_PREFIX = `E2E FinalQA ${runId}`;

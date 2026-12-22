@@ -6,9 +6,11 @@
   "scripts": {
     "dev": "ts-node-dev --respawn --transpile-only src/index.ts",
     "build": "tsc -p tsconfig.json",
-    "start": "node dist/index.js"
+    "start": "node dist/index.js",
+    "test": "vitest run"
   },
   "dependencies": {
+    "@proofloop/shared": "*",
     "@proofloop/prisma": "*",
     "bullmq": "^5.81.5",
     "dotenv": "^16.4.5",
@@ -17,6 +19,7 @@
   "devDependencies": {
     "@types/node": "^20.14.0",
     "ts-node-dev": "^2.0.0",
-    "typescript": "^5.4.0"
+    "typescript": "^5.4.0",
+    "vitest": "^3.2.7"
   }
 }

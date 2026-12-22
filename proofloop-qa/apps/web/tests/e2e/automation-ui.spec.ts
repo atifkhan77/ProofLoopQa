@@ -1,3 +1,4 @@
+import { API_ORIGIN } from './helpers/env';
 import { test, expect, request, type APIRequestContext, type Page } from '@playwright/test';
 import { prisma } from '@proofloop/prisma';
 
@@ -6,7 +7,7 @@ import { prisma } from '@proofloop/prisma';
  * modals, run history, project picker, RBAC visibility. Seed via API; browser reuses the token.
  */
 
-const API = 'http://localhost:4000/api/';
+const API = `${API_ORIGIN}/api/`;
 const TOKEN_KEY = 'proofloop-auth-token';
 const runId = Date.now();
 const ORG = `E2E AutoUi ${runId}`;

@@ -75,6 +75,8 @@ export interface UpdateScriptData {
   code?: string;
   fileName?: string;
   status?: ScriptStatus;
+  /** The version that was reviewed. A newer one on the server answers 409. */
+  updatedAt?: string;
 }
 
 export interface CreateEnvironmentData {
@@ -87,6 +89,21 @@ export interface CreateAutomationProjectData {
   description?: string;
   repository?: string;
   branch?: string;
+}
+
+/** '' clears an optional field. */
+export type UpdateAutomationProjectData = Partial<CreateAutomationProjectData>;
+
+export interface RunFilters {
+  status?: ExecutionStatus;
+  trigger?: ExecutionTrigger;
+  /** 'none' = runs without an environment. */
+  environmentId?: string;
+}
+
+export interface RunPage {
+  items: AutomationExecution[];
+  total: number;
 }
 
 export interface TriggerExecutionData {
@@ -121,13 +138,28 @@ export const createAutomationProject = async (
   return response.data;
 };
 
+export const updateAutomationProject = async (id: string, data: UpdateAutomationProjectData): Promise<AutomationProject> => {
+  const response = await api.patch<AutomationProject>(`/automation/${encodeURIComponent(id)}`, data);
+  return response.data;
+};
+
+export const deleteAutomationProject = async (id: string): Promise<void> => {
+  await api.delete(`/automation/${encodeURIComponent(id)}`);
+};
+
 // ---------- Executions ----------
 
-/** Newest first, at most 50 (server limit). */
-export const getAutomationExecutions = async (automationProjectId: string): Promise<AutomationExecution[]> => {
-  const response = await api.get<AutomationExecution[]>(
-    `/automation/${encodeURIComponent(automationProjectId)}/executions`,
-  );
+/** One page of runs, newest first. */
+export const getRunPage = async (automationProjectId: string, filters: RunFilters, limit: number, offset: number): Promise<RunPage> => {
+  const response = await api.get<AutomationExecution[]>(`/automation/${encodeURIComponent(automationProjectId)}/executions`, {
+    params: { ...filters, limit, offset },
+  });
+  return { items: response.data, total: Number(response.headers['x-total-count'] ?? response.data.length) };
+};
+
+/** Cancels a PENDING or RUNNING run; answers 409 when it has already finished. */
+export const cancelExecution = async (executionId: string): Promise<AutomationExecution> => {
+  const response = await api.post<AutomationExecution>(`/automation/executions/${encodeURIComponent(executionId)}/cancel`);
   return response.data;
 };
 

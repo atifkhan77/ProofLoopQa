@@ -17,7 +17,10 @@
     "infra:down": "docker compose down",
     "db:generate": "prisma generate --schema=packages/prisma/schema.prisma",
     "db:push": "prisma db push --schema=packages/prisma/schema.prisma",
-    "db:studio": "prisma studio --schema=packages/prisma/schema.prisma"
+    "db:studio": "prisma studio --schema=packages/prisma/schema.prisma",
+    "typecheck": "node scripts/check.mjs",
+    "test": "npm run test --workspaces --if-present",
+    "test:e2e": "node scripts/e2e.mjs"
   },
   "devDependencies": {
     "eslint": "^9.25.0",

@@ -1,3 +1,4 @@
+import { API_ORIGIN } from './helpers/env';
 import { test, expect, request, type APIRequestContext, type Page } from '@playwright/test';
 import { prisma } from '@proofloop/prisma';
 
@@ -6,7 +7,7 @@ import { prisma } from '@proofloop/prisma';
  * mode), search, picker, RBAC, phone layout.
  */
 
-const API = 'http://localhost:4000/api/';
+const API = `${API_ORIGIN}/api/`;
 const TOKEN_KEY = 'proofloop-auth-token';
 const runId = Date.now();
 const ORG_PREFIX = `E2E DefUi ${runId}`;
@@ -81,7 +82,7 @@ test('create: validation, then a defect linked to a test case and assigned; row 
   const d = dialog(page);
   await expect(d).toHaveAccessibleName('Report New Defect');
   await d.getByRole('button', { name: 'Create Defect' }).click();
-  await expect(d.getByText('Bug ID is required')).toBeVisible();
+  await expect(d.getByText('Bug ID is required')).toHaveCount(0); // optional: assigned by the server
   await expect(d.getByText('Title is required')).toBeVisible();
   await expect(d.getByText('Description is required')).toBeVisible();
 

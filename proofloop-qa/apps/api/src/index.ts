@@ -24,6 +24,11 @@ import qualityGateRoutes from './routes/quality-gate.routes';
 import aiRoutes from './routes/ai.routes';
 import evidenceRoutes from './routes/evidence.routes';
 import databaseSentinelRoutes from './routes/database-sentinel.routes';
+import regressionRoutes from './routes/regression.routes';
+import auditRoutes from './routes/audit.routes';
+import invitationRoutes from './routes/invitation.routes';
+import apiTokenRoutes from './routes/api-token.routes';
+import rootCauseRoutes from './routes/root-cause.routes';
 
 const app = express();
 
@@ -54,6 +59,11 @@ app.use('/api', qualityGateRoutes); // defines /projects/:id/quality-gate/evalua
 app.use('/api', aiRoutes); // defines /requirements/:id/ai/... and /defects/:id/root-cause
 app.use('/api', evidenceRoutes); // defines /projects/:id/evidence and /automation/executions/:id/evidence
 app.use('/api', databaseSentinelRoutes); // defines /environments/:id/database/...
+app.use('/api', regressionRoutes); // defines /projects/:id/regression/...
+app.use('/api', auditRoutes); // defines /organization/audit-logs
+app.use('/api', invitationRoutes); // defines /organization/invitations and /invitations/accept
+app.use('/api', apiTokenRoutes); // defines /organization/api-tokens
+app.use('/api', rootCauseRoutes); // defines /defects/:id/root-cause and /automation/executions/:id/root-cause
 
 app.get('/api/health', async (_req, res) => {
   try {

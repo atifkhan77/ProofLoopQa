@@ -1,47 +1,55 @@
 import { useEffect, useState } from 'react';
-import { useParams, Link } from 'react-router';
-import { ArrowLeft, Loader2, AlertCircle, Plus, Send } from 'lucide-react';
+import { useParams, useNavigate, Link } from 'react-router';
+import { ArrowLeft, Loader2, AlertCircle, Send } from 'lucide-react';
 import {
   getApiCollection,
   getApiRequests,
   createApiRequest,
-  getApiExecution,
+  updateApiRequest,
+  deleteApiRequest,
+  duplicateApiRequest,
+  reorderApiRequests,
   type ApiCollectionDetail,
-  type ApiExecution,
   type ApiRequest,
   type CreateApiRequestData,
 } from '@/lib/api/api-intelligence';
-import { getEnvironments, type Environment } from '@/lib/api/automation';
-import RunRequestModal from '@/components/api-intelligence/RunRequestModal';
-import ExecutionConsole from '@/components/api-intelligence/ExecutionConsole';
-
-const POLL_INTERVAL_MS = 1000;
-const POLL_MAX_ATTEMPTS = 60;
+import { getEnvironments, type Environment } from '@/lib/api/environments';
 import { getApiErrorMessage, getApiStatus } from '@/lib/api-error';
-import { canManageApiIntelligence } from '@/lib/permissions';
+import { canDeleteApiCollection, canManageApiIntelligence } from '@/lib/permissions';
 import { useAuth } from '@/contexts/auth-context';
+import CollectionHeader from '@/components/api-intelligence/CollectionHeader';
+import ExecutionConsole from '@/components/api-intelligence/ExecutionConsole';
+import { ErrorNote } from '@/components/api-intelligence/Modal';
 import RequestBuilderForm from '@/components/api-intelligence/RequestBuilderForm';
 import RequestDetails from '@/components/api-intelligence/RequestDetails';
-import { METHOD_COLORS } from '@/components/api-intelligence/method-colors';
+import RequestHistory from '@/components/api-intelligence/RequestHistory';
+import RequestList from '@/components/api-intelligence/RequestList';
+import RunRequestModal from '@/components/api-intelligence/RunRequestModal';
+import { useExecutionResults } from '@/components/api-intelligence/use-execution-results';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+
+type Mode = 'view' | 'create' | 'edit';
 
 export default function ApiCollectionDetailPage() {
   const { collectionId } = useParams<{ collectionId: string }>();
+  const navigate = useNavigate();
   const { user } = useAuth();
-  const allowCreate = canManageApiIntelligence(user?.role);
+  const allowEdit = canManageApiIntelligence(user?.role);
 
   const [collection, setCollection] = useState<ApiCollectionDetail | null>(null);
   const [requests, setRequests] = useState<ApiRequest[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [isCreating, setIsCreating] = useState(false);
+  const [mode, setMode] = useState<Mode>('view');
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [serverError, setServerError] = useState<string | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   const [environments, setEnvironments] = useState<Environment[]>([]);
   const [environmentsFailed, setEnvironmentsFailed] = useState(false);
   const [runTarget, setRunTarget] = useState<{ id: string; name: string; endpoint: string } | null>(null);
-  // Latest run per request, so switching requests never shows another request's result.
-  const [results, setResults] = useState<Record<string, ApiExecution>>({});
+  const { results, show } = useExecutionResults();
+  const [runsSeen, setRunsSeen] = useState(0);
 
   useEffect(() => {
     const fetchData = async () => {
@@ -64,62 +72,54 @@ export default function ApiCollectionDetailPage() {
     fetchData();
   }, [collectionId]);
 
-  // Poll runs that are not finished. Execution is synchronous today, so results normally arrive
-  // final and this does nothing; it keeps the UI ready for queued execution. Cleared on unmount.
-  const pendingIds = Object.values(results)
-    .filter((r) => r.status === 'PENDING')
-    .map((r) => r.id)
-    .join(',');
-  useEffect(() => {
-    if (!pendingIds) return;
-    let cancelled = false;
-    let attempts = 0;
-    const timer = setInterval(async () => {
-      attempts += 1;
-      const ids = pendingIds.split(',');
-      const latest = await Promise.all(ids.map((id) => getApiExecution(id).catch(() => null)));
-      if (cancelled) return;
-      setResults((prev) => {
-        const next = { ...prev };
-        for (const execution of latest) if (execution) next[execution.requestId] = execution;
-        return next;
-      });
-      if (attempts >= POLL_MAX_ATTEMPTS) clearInterval(timer);
-    }, POLL_INTERVAL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [pendingIds]);
-
-  const handleExecuted = (execution: ApiExecution) => {
-    setResults((prev) => ({ ...prev, [execution.requestId]: execution }));
-  };
-
   const selected = requests.find((r) => r.id === selectedId) ?? null;
 
-  const startCreate = () => {
-    setSelectedId(null);
-    setServerError(null);
-    setIsCreating(true); // RequestBuilderForm mounts fresh, so the form starts empty
-  };
-
-  const selectRequest = (id: string) => {
-    setIsCreating(false);
+  const open = (id: string | null, nextMode: Mode = 'view') => {
     setSelectedId(id);
+    setServerError(null);
+    setMode(nextMode); // RequestBuilderForm mounts fresh, so the form starts from the saved state
   };
 
-  const handleCreate = async (payload: CreateApiRequestData) => {
+  const handleSave = async (payload: CreateApiRequestData) => {
     if (!collectionId) return;
     try {
       setServerError(null);
-      const created = await createApiRequest(collectionId, payload);
-      setRequests((prev) => [...prev, created]); // server appends (highest sequence number)
-      setIsCreating(false);
-      setSelectedId(created.id);
+      if (mode === 'edit' && selected) {
+        const saved = await updateApiRequest(selected.id, payload);
+        setRequests((prev) => prev.map((r) => (r.id === saved.id ? saved : r)));
+        open(saved.id);
+      } else {
+        const created = await createApiRequest(collectionId, payload);
+        setRequests((prev) => [...prev, created]); // server appends (highest sequence number)
+        open(created.id);
+      }
     } catch (err) {
       setServerError(getApiErrorMessage(err, 'Failed to save request'));
     }
+  };
+
+  const handleDuplicate = async (id: string) => {
+    try {
+      setServerError(null);
+      const copy = await duplicateApiRequest(id);
+      setRequests((prev) => [...prev, copy]);
+      open(copy.id);
+    } catch (err) {
+      setServerError(getApiErrorMessage(err, 'Failed to duplicate the request'));
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!selected) return;
+    await deleteApiRequest(selected.id);
+    setRequests((prev) => prev.filter((r) => r.id !== selected.id));
+    open(null);
+  };
+
+  const handleReorder = async (requestIds: string[]) => {
+    if (!collectionId) return;
+    await reorderApiRequests(collectionId, requestIds);
+    setRequests(await getApiRequests(collectionId));
   };
 
   if (isLoading) {
@@ -144,101 +144,89 @@ export default function ApiCollectionDetailPage() {
     );
   }
 
+  const collectionsPath = `/projects/${collection.project.id}/api-collections`;
+  const result = selected ? results[selected.id] : undefined;
+
   return (
     <div className="space-y-4">
-      <Link
-        to={`/projects/${collection.project.id}/api-collections`}
-        className="inline-flex items-center text-sm font-medium text-sidebar-foreground hover:text-foreground"
-      >
+      <Link to={collectionsPath} className="inline-flex items-center text-sm font-medium text-sidebar-foreground hover:text-foreground">
         <ArrowLeft className="mr-2 h-4 w-4" /> Back to {collection.project.name} collections
       </Link>
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-foreground">{collection.name}</h1>
-        {collection.description && <p className="mt-1 text-sm text-sidebar-foreground">{collection.description}</p>}
-      </div>
+      <CollectionHeader
+        collection={collection}
+        requestCount={requests.length}
+        environments={environments}
+        canEdit={allowEdit}
+        canDelete={canDeleteApiCollection(user?.role)}
+        onEnvironmentsChange={(update) => setEnvironments((prev) => update(prev).sort((a, b) => a.name.localeCompare(b.name)))}
+        onSaved={(saved) => setCollection((prev) => prev && { ...prev, name: saved.name, description: saved.description })}
+        onDeleted={() => navigate(collectionsPath)}
+        onRunsClosed={() => setRunsSeen((n) => n + 1)}
+      />
 
       {/* Master-detail: stacked on small screens, side by side from md. */}
       <div className="flex min-h-[600px] flex-col overflow-hidden rounded-xl border border-border md:h-[calc(100vh-14rem)] md:flex-row">
-        <nav aria-label="API requests" className="flex max-h-72 shrink-0 flex-col border-b border-border bg-sidebar/30 md:max-h-none md:w-72 md:border-r md:border-b-0">
-          <div className="flex items-center justify-between border-b border-border bg-sidebar p-4">
-            <span className="font-bold text-foreground">API Requests</span>
-            {allowCreate && (
-              <button
-                type="button"
-                onClick={startCreate}
-                aria-label="New request"
-                className="rounded-md p-1 text-sidebar-foreground transition-colors hover:bg-primary/10 hover:text-primary"
-              >
-                <Plus className="h-5 w-5" aria-hidden="true" />
-              </button>
-            )}
-          </div>
-          <ul className="flex-1 space-y-1 overflow-y-auto p-2">
-            {requests.length === 0 && !isCreating && (
-              <li className="p-4 text-center text-xs text-sidebar-foreground">
-                {allowCreate ? 'No requests. Click + to build one.' : 'No requests yet.'}
-              </li>
-            )}
-            {requests.map((req) => {
-              const active = selectedId === req.id && !isCreating;
-              return (
-                <li key={req.id}>
-                  <button
-                    type="button"
-                    onClick={() => selectRequest(req.id)}
-                    aria-current={active ? 'true' : undefined}
-                    className={`flex w-full items-center space-x-3 rounded-md px-3 py-2 text-left text-sm transition-colors ${
-                      active ? 'bg-primary/10 text-foreground' : 'text-sidebar-foreground hover:bg-sidebar-accent'
-                    }`}
-                  >
-                    <span className={`w-12 shrink-0 text-[10px] font-bold ${METHOD_COLORS[req.method]}`}>{req.method}</span>
-                    <span className="truncate font-medium">{req.name}</span>
-                  </button>
-                </li>
-              );
-            })}
-            {isCreating && (
-              <li className="flex w-full items-center space-x-3 rounded-md bg-primary/10 px-3 py-2 text-left text-sm text-foreground">
-                <span className="w-12 text-[10px] font-bold text-sidebar-foreground">NEW</span>
-                <span className="truncate font-medium italic">Unsaved Request...</span>
-              </li>
-            )}
-          </ul>
-        </nav>
+        <RequestList
+          requests={requests}
+          selectedId={selectedId}
+          isCreating={mode === 'create'}
+          canEdit={allowEdit}
+          onSelect={open}
+          onCreate={() => open(null, 'create')}
+          onReorder={handleReorder}
+        />
 
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
-          {isCreating ? (
-            <RequestBuilderForm onSubmit={handleCreate} onCancel={() => setIsCreating(false)} serverError={serverError} />
+          {mode === 'create' || (mode === 'edit' && selected) ? (
+            <RequestBuilderForm
+              key={selected?.id ?? 'new'}
+              initial={selected ?? undefined}
+              onSubmit={handleSave}
+              onCancel={() => open(selectedId)}
+              serverError={serverError}
+            />
           ) : selected ? (
             <div className="flex-1 overflow-y-auto">
+              {serverError && <div className="p-4"><ErrorNote message={serverError} /></div>}
               <RequestDetails
                 request={selected}
-                onRun={allowCreate ? () => setRunTarget({ id: selected.id, name: selected.name, endpoint: selected.endpoint }) : undefined}
-                isRunning={results[selected.id]?.status === 'PENDING'}
+                onRun={allowEdit ? () => setRunTarget({ id: selected.id, name: selected.name, endpoint: selected.endpoint }) : undefined}
+                isRunning={result?.status === 'PENDING'}
+                onEdit={allowEdit ? () => open(selected.id, 'edit') : undefined}
+                onDuplicate={allowEdit ? () => void handleDuplicate(selected.id) : undefined}
+                onDelete={allowEdit ? () => setIsDeleting(true) : undefined}
               />
-              {results[selected.id] && <ExecutionConsole execution={results[selected.id]} />}
+              {result && <ExecutionConsole execution={result} />}
+              <RequestHistory key={selected.id} requestId={selected.id} refreshKey={`${result?.id}:${result?.status}:${runsSeen}`} onOpen={show} />
             </div>
           ) : (
             <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-sidebar-foreground">
               <Send className="mb-4 h-12 w-12 opacity-20" aria-hidden="true" />
               <h2 className="text-xl font-medium text-foreground">API Workspace</h2>
               <p className="mt-1 text-sm">
-                {allowCreate ? 'Select a request from the list or create a new one.' : 'Select a request from the list.'}
+                {allowEdit ? 'Select a request from the list or create a new one.' : 'Select a request from the list.'}
               </p>
             </div>
           )}
         </div>
       </div>
 
-      {allowCreate && (
+      {allowEdit && (
         <RunRequestModal
           target={runTarget}
           environments={environments}
           environmentsFailed={environmentsFailed}
           onClose={() => setRunTarget(null)}
-          onExecuted={handleExecuted}
+          onExecuted={show}
         />
       )}
+      <ConfirmDialog
+        open={isDeleting && selected !== null}
+        title={`Delete request ${selected?.name ?? ''}?`}
+        description="This also deletes its execution history, including its results in past collection runs."
+        onConfirm={handleDelete}
+        onClose={() => setIsDeleting(false)}
+      />
     </div>
   );
 }

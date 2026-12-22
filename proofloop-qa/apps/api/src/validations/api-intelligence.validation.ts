@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { JsonSchemaError, parseJsonSchema, type JsonSchema } from '../services/api-intelligence/json-schema';
 
 export const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
 
@@ -54,6 +55,16 @@ function toTyped(value: ScalarValue | undefined, dataType: AssertionDataType): S
   }
 }
 
+function schemaProblem(schema: unknown): string | null {
+  try {
+    parseJsonSchema(schema);
+    return null;
+  } catch (error) {
+    if (error instanceof JsonSchemaError) return `Invalid JSON Schema. ${error.message}`;
+    throw error;
+  }
+}
+
 /**
  * Assertion rule (API-07, typed values API-22). Output is normalised: `dataType` is always set
  * (except for `exists`) and `value` is stored in that type, so the engine compares strictly.
@@ -62,11 +73,18 @@ export const assertionSchema = z
   .object({
     type: z.enum(['status', 'header', 'body', 'responseTime']),
     path: z.string().trim().optional(), // header name, or JSONPath for body assertions
-    operator: z.enum(['equals', 'not_equals', 'contains', 'exists', 'greater_than', 'less_than']),
+    operator: z.enum(['equals', 'not_equals', 'contains', 'exists', 'greater_than', 'less_than', 'matches_schema']),
     value: z.union([z.string(), z.number(), z.boolean(), z.null()]).optional(),
     dataType: z.enum(ASSERTION_DATA_TYPES).optional(),
+    schema: z.unknown().optional(), // matches_schema only
   })
   .superRefine((a, ctx) => {
+    if (a.operator === 'matches_schema') {
+      if (a.type !== 'body') ctx.addIssue({ code: 'custom', path: ['operator'], message: 'matches_schema applies to body assertions' });
+      const problem = schemaProblem(a.schema);
+      if (problem) ctx.addIssue({ code: 'custom', path: ['schema'], message: problem });
+      return;
+    }
     if ((a.type === 'header' || a.type === 'body') && !a.path) {
       ctx.addIssue({ code: 'custom', path: ['path'], message: `path is required for ${a.type} assertions` });
     }
@@ -89,7 +107,8 @@ export const assertionSchema = z
     }
   })
   .transform((a) => {
-    const { value, dataType, ...rest } = a;
+    const { value, dataType, schema, ...rest } = a;
+    if (a.operator === 'matches_schema') return { ...rest, path: a.path || '$', schema: parseJsonSchema(schema) };
     if (a.operator === 'exists') return rest;
     const effective = isNumericOnly(a.type, a.operator) ? 'number' : (dataType ?? inferDataType(value));
     return { ...rest, dataType: effective, value: toTyped(value, effective) as ScalarValue };
@@ -101,9 +120,10 @@ export type AuthConfig = z.infer<typeof authSchema>;
 export interface Assertion {
   type: 'status' | 'header' | 'body' | 'responseTime';
   path?: string;
-  operator: 'equals' | 'not_equals' | 'contains' | 'exists' | 'greater_than' | 'less_than';
+  operator: 'equals' | 'not_equals' | 'contains' | 'exists' | 'greater_than' | 'less_than' | 'matches_schema';
   value?: string | number | boolean | null;
   dataType?: AssertionDataType;
+  schema?: JsonSchema;
 }
 
 /** POST /api-requests/:requestId/execute. '' = no environment. */
@@ -115,6 +135,35 @@ export const createApiCollectionSchema = z.object({
   name: z.string().trim().min(1, 'Collection name is required'),
   description: z.string().trim().optional(),
 });
+
+export const updateApiCollectionSchema = createApiCollectionSchema.partial();
+
+/** The complete new order; the server checks that it is a permutation of the collection. */
+export const reorderRequestsSchema = z.object({
+  requestIds: z
+    .array(z.string().min(1))
+    .min(1, 'At least one request is required')
+    .refine((ids) => new Set(ids).size === ids.length, 'Each request may appear only once'),
+});
+
+/** POST /api-collections/:collectionId/runs. '' = no environment. */
+export const startCollectionRunSchema = z.object({
+  environmentId: z.string().trim().optional(),
+  stopOnFailure: z.boolean().default(false),
+});
+
+/** The document is sent as JSON, so the global 1 MB body limit bounds it. */
+export const previewImportSchema = z.object({
+  document: z.record(z.unknown(), { required_error: 'An OpenAPI document is required', invalid_type_error: 'The OpenAPI document must be a JSON object' }),
+});
+
+export const importOpenApiSchema = previewImportSchema.extend({
+  name: z.string().trim().min(1, 'Collection name is required').max(200),
+  /** Keys from the preview ("GET /users"); omitted = everything. */
+  operations: z.array(z.string()).min(1, 'Select at least one operation').optional(),
+});
+
+export type ApiRequestInput = z.infer<typeof createApiRequestSchema>;
 
 export const createApiRequestSchema = z.object({
   name: z.string().trim().min(1, 'Request name is required'),

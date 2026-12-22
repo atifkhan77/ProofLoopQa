@@ -1,3 +1,4 @@
+import { API_ORIGIN } from './helpers/env';
 import { test, expect, request, type APIRequestContext } from '@playwright/test';
 import { prisma, type Role } from '@proofloop/prisma';
 
@@ -9,7 +10,7 @@ import { prisma, type Role } from '@proofloop/prisma';
  * Phase D: Test Runs & Execution Cycles (Regression Cycles, Step Runner, Defect Logging on Failure)
  */
 
-const API = 'http://localhost:4000/api/';
+const API = `${API_ORIGIN}/api/`;
 const TOKEN_KEY = 'proofloop-auth-token';
 const runId = Date.now();
 const ORG_PREFIX = `E2E MasterQA ${runId}`;
@@ -277,6 +278,12 @@ test.describe('Phase C: Module 12 - Integrations Engine', () => {
   });
 
   test('Creating CRITICAL defect links to Jira and records defect', async () => {
+    // Disabled first: a CRITICAL defect would otherwise make the API call the real Slack and Jira hosts.
+    for (const type of ['slack', 'jira']) {
+      const disabled = await adminApi.patch(`projects/${projectId}/integrations/${type}`, { data: { enabled: false } });
+      expect(disabled.status()).toBe(200);
+    }
+
     const defectRes = await adminApi.post(`projects/${projectId}/defects`, {
       data: {
         bugId: 'BUG-001',

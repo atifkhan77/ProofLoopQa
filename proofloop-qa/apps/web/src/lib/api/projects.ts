@@ -36,6 +36,36 @@ export const createProject = async (data: { name: string; description?: string }
   return response.data;
 };
 
+/** Omitted fields stay as they are; an empty description clears it. */
+export const updateProject = async (projectId: string, data: { name?: string; description?: string | null }): Promise<Project> => {
+  const response = await api.patch<Project>(`/projects/${encodeURIComponent(projectId)}`, data);
+  return response.data;
+};
+
+/** Number of items a deletion takes with it (apps/api/src/services/projects/project.service.ts). */
+export interface ProjectContent {
+  modules: number;
+  requirements: number;
+  risks: number;
+  testCases: number;
+  testCycles: number;
+  defects: number;
+  automationProjects: number;
+  automationRuns: number;
+  apiCollections: number;
+  environments: number;
+  gateEvaluations: number;
+}
+
+export const getDeletionImpact = async (projectId: string): Promise<{ name: string; counts: ProjectContent }> => {
+  const response = await api.get<{ name: string; counts: ProjectContent }>(`/projects/${encodeURIComponent(projectId)}/deletion-impact`);
+  return response.data;
+};
+
+export const deleteProject = async (projectId: string): Promise<void> => {
+  await api.delete(`/projects/${encodeURIComponent(projectId)}`);
+};
+
 export const getModules = async (projectId: string): Promise<Module[]> => {
   const response = await api.get<Module[]>(`/projects/${encodeURIComponent(projectId)}/modules`);
   return response.data;

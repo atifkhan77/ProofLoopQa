@@ -1,160 +1,16 @@
 import { useState } from 'react';
 import { useForm, useFieldArray, type FieldErrors } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { z } from 'zod';
 import { Loader2, AlertCircle, Send, Settings, Shield, CheckSquare, Trash2, Database, FileJson, type LucideIcon } from 'lucide-react';
 import {
   HTTP_METHODS,
   ASSERTION_TYPES,
   ASSERTION_OPERATORS,
-  ASSERTION_DATA_TYPES,
-  type Assertion,
-  type AssertionDataType,
-  type AuthConfig,
+  type ApiRequest,
   type CreateApiRequestData,
-  type JsonValue,
 } from '@/lib/api/api-intelligence';
 import { METHOD_COLORS } from './method-colors';
-
-// ---------- Form model (UI rows) and validation mirroring the API schemas ----------
-
-const kvRow = z.object({ key: z.string(), value: z.string() });
-
-const NUMERIC_TYPES = ['status', 'responseTime'];
-const NUMERIC_OPERATORS = ['greater_than', 'less_than'];
-const needsNumber = (type: string, operator: string) => NUMERIC_TYPES.includes(type) || NUMERIC_OPERATORS.includes(operator);
-const needsPath = (type: string) => type === 'header' || type === 'body';
-
-/**
- * Value type actually used (mirrors the API, API-22): status/responseTime and numeric
- * comparisons are numbers, `contains` is text; otherwise the user's choice.
- */
-const effectiveType = (row: { type: string; operator: string; dataType?: AssertionDataType }): AssertionDataType =>
-  needsNumber(row.type, row.operator) ? 'number' : row.operator === 'contains' ? 'string' : (row.dataType ?? 'string');
-const typeIsFixed = (row: { type: string; operator: string }) => needsNumber(row.type, row.operator) || row.operator === 'contains';
-
-const formSchema = z.object({
-  name: z.string().trim().min(1, 'Request name is required'),
-  method: z.enum(HTTP_METHODS),
-  endpoint: z.string().trim().min(1, 'Endpoint URL is required'),
-  headers: z.array(kvRow),
-  queryParams: z.array(kvRow),
-  auth: z
-    .object({
-      type: z.enum(['none', 'bearer', 'basic', 'apiKey']),
-      token: z.string(),
-      username: z.string(),
-      password: z.string(),
-      key: z.string(),
-      value: z.string(),
-      in: z.enum(['header', 'query']),
-    })
-    .superRefine((a, ctx) => {
-      const required = (field: 'token' | 'username' | 'key' | 'value', message: string) => {
-        if (!a[field].trim()) ctx.addIssue({ code: 'custom', path: [field], message });
-      };
-      if (a.type === 'bearer') required('token', 'Bearer token is required');
-      if (a.type === 'basic') required('username', 'Username is required');
-      if (a.type === 'apiKey') {
-        required('key', 'API key name is required');
-        required('value', 'API key value is required');
-      }
-    }),
-  bodyStr: z.string().refine((s) => {
-    if (!s.trim()) return true;
-    try {
-      JSON.parse(s);
-      return true;
-    } catch {
-      return false;
-    }
-  }, 'Body must be valid JSON'),
-  assertions: z.array(
-    z
-      .object({
-        type: z.enum(ASSERTION_TYPES),
-        path: z.string(),
-        operator: z.enum(ASSERTION_OPERATORS),
-        // Optional: not rendered (a display-only select is shown) when the API fixes the type.
-        dataType: z.enum(ASSERTION_DATA_TYPES).optional(),
-        value: z.string(),
-      })
-      .superRefine((a, ctx) => {
-        if (needsPath(a.type) && !a.path.trim()) {
-          ctx.addIssue({ code: 'custom', path: ['path'], message: a.type === 'body' ? 'JSONPath is required' : 'Header name is required' });
-        }
-        if (a.operator === 'exists') return;
-        const dataType = effectiveType(a);
-        if (dataType === 'null') return; // no value needed
-        if (!a.value.trim()) {
-          ctx.addIssue({ code: 'custom', path: ['value'], message: 'Value is required' });
-        } else if (dataType === 'number' && !Number.isFinite(Number(a.value))) {
-          ctx.addIssue({ code: 'custom', path: ['value'], message: 'Value must be a number' });
-        } else if (dataType === 'boolean' && !/^(true|false)$/i.test(a.value.trim())) {
-          ctx.addIssue({ code: 'custom', path: ['value'], message: 'Value must be true or false' });
-        }
-      }),
-  ),
-});
-
-type FormValues = z.infer<typeof formSchema>;
-
-const DEFAULT_VALUES: FormValues = {
-  name: '',
-  method: 'GET',
-  endpoint: '',
-  headers: [{ key: '', value: '' }],
-  queryParams: [{ key: '', value: '' }],
-  auth: { type: 'none', token: '', username: '', password: '', key: '', value: '', in: 'header' },
-  bodyStr: '',
-  assertions: [{ type: 'status', operator: 'equals', value: '200', path: '', dataType: 'number' }],
-};
-
-// ---------- UI rows -> API payload ----------
-
-const rowsToRecord = (rows: { key: string; value: string }[]) =>
-  Object.fromEntries(rows.filter((r) => r.key.trim()).map((r) => [r.key.trim(), r.value.trim()]));
-
-function toAuth(a: FormValues['auth']): AuthConfig | undefined {
-  switch (a.type) {
-    case 'bearer':
-      return { type: 'bearer', token: a.token.trim() };
-    case 'basic':
-      return { type: 'basic', username: a.username.trim(), password: a.password };
-    case 'apiKey':
-      return { type: 'apiKey', key: a.key.trim(), value: a.value.trim(), in: a.in };
-    default:
-      return undefined; // server default { type: 'none' }
-  }
-}
-
-function typedValue(value: string, dataType: AssertionDataType): string | number | boolean | null {
-  if (dataType === 'number') return Number(value);
-  if (dataType === 'boolean') return value.trim().toLowerCase() === 'true';
-  if (dataType === 'null') return null;
-  return value;
-}
-
-// Every row is kept (the user removes rows explicitly). `exists` has no value; path only for header/body.
-function toAssertion(a: FormValues['assertions'][number]): Assertion {
-  const base = { type: a.type, operator: a.operator, ...(needsPath(a.type) ? { path: a.path.trim() } : {}) };
-  if (a.operator === 'exists') return base;
-  const dataType = effectiveType(a);
-  return { ...base, dataType, value: typedValue(a.value, dataType) };
-}
-
-function toPayload(data: FormValues): CreateApiRequestData {
-  return {
-    name: data.name,
-    method: data.method,
-    endpoint: data.endpoint,
-    headers: rowsToRecord(data.headers),
-    queryParams: rowsToRecord(data.queryParams),
-    ...(data.bodyStr.trim() ? { body: JSON.parse(data.bodyStr) as JsonValue } : {}),
-    auth: toAuth(data.auth),
-    assertions: data.assertions.map(toAssertion),
-  };
-}
+import { effectiveType, formSchema, needsPath, toFormValues, toPayload, typeIsFixed, type FormValues } from './request-form-model';
 
 // ---------- Component ----------
 
@@ -175,6 +31,7 @@ const OPERATOR_LABELS: Record<(typeof ASSERTION_OPERATORS)[number], string> = {
   exists: 'Exists',
   greater_than: 'Greater Than (>)',
   less_than: 'Less Than (<)',
+  matches_schema: 'Matches JSON Schema',
 };
 
 const TYPE_LABELS: Record<(typeof ASSERTION_TYPES)[number], string> = {
@@ -191,12 +48,14 @@ const field =
 const fieldError = 'mt-1 text-xs text-red-500';
 
 interface RequestBuilderFormProps {
+  /** Request to edit; omitted = new request. Remount (key) to switch. */
+  initial?: ApiRequest;
   onSubmit: (data: CreateApiRequestData) => Promise<void>;
   onCancel: () => void;
   serverError: string | null;
 }
 
-export default function RequestBuilderForm({ onSubmit, onCancel, serverError }: RequestBuilderFormProps) {
+export default function RequestBuilderForm({ initial, onSubmit, onCancel, serverError }: RequestBuilderFormProps) {
   const [activeTab, setActiveTab] = useState<TabId>('params');
 
   const {
@@ -205,7 +64,7 @@ export default function RequestBuilderForm({ onSubmit, onCancel, serverError }: 
     handleSubmit,
     watch,
     formState: { errors, isSubmitting },
-  } = useForm<FormValues>({ resolver: zodResolver(formSchema), defaultValues: DEFAULT_VALUES });
+  } = useForm<FormValues>({ resolver: zodResolver(formSchema), defaultValues: toFormValues(initial) });
 
   const headerRows = useFieldArray({ control, name: 'headers' });
   const paramRows = useFieldArray({ control, name: 'queryParams' });
@@ -245,7 +104,7 @@ export default function RequestBuilderForm({ onSubmit, onCancel, serverError }: 
   );
 
   return (
-    <form onSubmit={handleSubmit((data) => onSubmit(toPayload(data)))} className="flex h-full flex-col" noValidate aria-label="New API request">
+    <form onSubmit={handleSubmit((data) => onSubmit(toPayload(data)))} className="flex h-full flex-col" noValidate aria-label={initial ? 'Edit API request' : 'New API request'}>
       {/* Top bar: name, method, endpoint */}
       <div className="space-y-3 border-b border-border bg-sidebar p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -437,12 +296,12 @@ export default function RequestBuilderForm({ onSubmit, onCancel, serverError }: 
                       />
                     )}
                     <select aria-label={`Assertion ${n} operator`} {...register(`assertions.${index}.operator`)} className={`w-44 ${cell}`}>
-                      {ASSERTION_OPERATORS.map((o) => (
+                      {ASSERTION_OPERATORS.filter((o) => o !== 'matches_schema' || current?.type === 'body' || current?.operator === o).map((o) => (
                         <option key={o} value={o}>{OPERATOR_LABELS[o]}</option>
                       ))}
                     </select>
                     {/* Value type (API-22). Fixed to Number/String where the API requires it. */}
-                    {current?.operator !== 'exists' &&
+                    {current?.operator !== 'exists' && current?.operator !== 'matches_schema' &&
                       (current && typeIsFixed(current) ? (
                         // Display only (not registered): the API decides the type for these rules.
                         <select aria-label={`Assertion ${n} value type`} disabled value={effectiveType(current)} className={`w-28 opacity-60 ${cell}`}>
@@ -456,20 +315,32 @@ export default function RequestBuilderForm({ onSubmit, onCancel, serverError }: 
                           <option value="null">Null</option>
                         </select>
                       ))}
-                    <input
-                      aria-label={`Assertion ${n} value`}
-                      placeholder={
-                        current?.operator === 'exists' || (current && effectiveType(current) === 'null')
-                          ? 'No value needed'
-                          : current && effectiveType(current) === 'boolean'
-                            ? 'true / false'
-                            : 'Value'
-                      }
-                      // readOnly: value not needed for `exists` / null, but the field stays focusable.
-                      readOnly={current?.operator === 'exists' || (!!current && effectiveType(current) === 'null')}
-                      {...register(`assertions.${index}.value`)}
-                      className={`min-w-0 flex-1 font-mono read-only:opacity-50 ${cell}`}
-                    />
+                    {current?.operator === 'matches_schema' ? (
+                      <textarea
+                        aria-label={`Assertion ${n} JSON Schema`}
+                        placeholder={'{ "type": "object", "required": ["id"] }'}
+                        title="Supported: type, required, properties, items, enum"
+                        rows={5}
+                        spellCheck={false}
+                        {...register(`assertions.${index}.value`)}
+                        className={`min-w-48 flex-1 resize-y font-mono ${cell}`}
+                      />
+                    ) : (
+                      <input
+                        aria-label={`Assertion ${n} value`}
+                        placeholder={
+                          current?.operator === 'exists' || (current && effectiveType(current) === 'null')
+                            ? 'No value needed'
+                            : current && effectiveType(current) === 'boolean'
+                              ? 'true / false'
+                              : 'Value'
+                        }
+                        // readOnly: value not needed for `exists` / null, but the field stays focusable.
+                        readOnly={current?.operator === 'exists' || (!!current && effectiveType(current) === 'null')}
+                        {...register(`assertions.${index}.value`)}
+                        className={`min-w-0 flex-1 font-mono read-only:opacity-50 ${cell}`}
+                      />
+                    )}
                     <button
                       type="button"
                       onClick={() => assertionRows.remove(index)}

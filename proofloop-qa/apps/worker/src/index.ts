@@ -1,178 +1,87 @@
-import path from 'node:path';
-import dotenv from 'dotenv';
+import './env';
 
-// Load the root .env BEFORE importing the Prisma client (it reads DATABASE_URL on first query).
-// src/ and dist/ are both three levels below the repo root.
-dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
-
-import { Worker, type Job } from 'bullmq';
+import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
-import { prisma, Prisma } from '@proofloop/prisma';
-import { runInSandbox } from './sandbox';
+import { prisma } from '@proofloop/prisma';
+import { vaultKey } from '@proofloop/shared';
+import { createJobProcessor } from './job-processor';
+import { notifyRunFailed } from './notifier';
+import { EXECUTION_QUEUE, hasJobLock, queueScope, type ExecutionJobData } from './queue';
+import { reconcileRuns } from './recovery';
+import { collectNoArtifacts } from './sandbox/artifacts';
+import { sweepLeftovers } from './sandbox/leftovers';
+import { runInSandbox } from './sandbox/sandbox';
 
-/** Slack incoming webhooks live on https://hooks.slack.com only. */
-function isSlackWebhookUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    return url.protocol === 'https:' && url.hostname === 'hooks.slack.com' && (url.port === '' || url.port === '443');
-  } catch {
-    return false;
-  }
-}
+vaultKey(); // fail at startup, not in the middle of the first run, when the key is missing
 
-/** Must match apps/api/src/lib/queue.ts. */
-const EXECUTION_QUEUE = 'automation-executions';
-
-interface ExecutionJobData {
-  executionId: string;
-  automationProjectId: string;
-  repository: string | null;
-  branch: string | null;
-  framework: string;
-}
-
+const MAINTENANCE_INTERVAL_MS = Number(process.env.WORKER_MAINTENANCE_INTERVAL_MS) || 30_000;
+const SHUTDOWN_TIMEOUT_MS = 30_000;
 const redisUrl = process.env.REDIS_URL || 'redis://localhost:6380';
+const scope = queueScope(redisUrl);
+
 // Workers require maxRetriesPerRequest: null (BullMQ blocking commands).
 const connection = new Redis(redisUrl, { maxRetriesPerRequest: null });
-
-async function processExecution(job: Job<ExecutionJobData>): Promise<void> {
-  const { executionId, framework } = job.data;
-  console.log(`[Job ${job.id}] Starting execution ${executionId} (${framework})`);
-
-  // Only PENDING (or RUNNING, when BullMQ re-delivers a stalled job) may start. A run that was
-  // CANCELLED, already finished, or deleted with its organization is skipped, not resurrected.
-  const started = await prisma.automationExecution.updateMany({
-    where: { id: executionId, status: { in: ['PENDING', 'RUNNING'] } },
-    data: { status: 'RUNNING', startTime: new Date() },
-  });
-  if (started.count === 0) {
-    console.log(`[Job ${job.id}] Execution ${executionId} no longer runnable (deleted or not PENDING); skipped`);
-    return;
-  }
-
-  try {
-    // Read config from the DB at run time (not the job payload): repository/branch may have
-    // changed since the job was queued, and scripts must be APPROVED at execution time.
-    const execution = await prisma.automationExecution.findUnique({
-      where: { id: executionId },
-      include: {
-        automationProject: {
-          include: { scripts: { where: { status: 'APPROVED' }, select: { fileName: true, code: true } } },
-        },
-        projectEnvironment: { include: { variables: { select: { key: true, value: true, isSecret: true } } } },
-      },
-    });
-    if (!execution) {
-      console.log(`[Job ${job.id}] Execution ${executionId} deleted before it started`);
-      return;
-    }
-
-    const outcome = await runInSandbox({
-      executionId,
-      repository: execution.automationProject.repository,
-      branch: execution.automationProject.branch,
-      scripts: execution.automationProject.scripts,
-      baseUrl: execution.projectEnvironment?.baseUrl ?? null,
-      variables: execution.projectEnvironment?.variables ?? [],
-    });
-    const { status, passedCount, failedCount, skippedCount } = outcome;
-
-    const finished = await prisma.automationExecution.updateMany({
-      where: { id: executionId, status: 'RUNNING' },
-      data: {
-        status,
-        endTime: new Date(),
-        passedCount,
-        failedCount,
-        skippedCount,
-        logs: outcome.logs,
-        results: outcome.results as unknown as Prisma.InputJsonValue,
-      },
-    });
-    if (finished.count === 0) {
-      console.log(`[Job ${job.id}] Execution ${executionId} removed or changed while running; result discarded`);
-      return;
-    }
-
-    if (status === 'FAILED') {
-      try {
-        const execRecord = await prisma.automationExecution.findUnique({
-          where: { id: executionId },
-          include: { automationProject: { include: { project: true } } },
-        });
-        if (execRecord) {
-          const integration = await prisma.integration.findFirst({
-            where: { projectId: execRecord.automationProject.projectId, type: 'SLACK', enabled: true },
-          });
-          // SSRF: the worker has no DNS-checking agent, so it only posts to Slack's own
-          // webhook host over https and never follows redirects.
-          if (integration?.webhookUrl && isSlackWebhookUrl(integration.webhookUrl)) {
-            await fetch(integration.webhookUrl, {
-              method: 'POST',
-              redirect: 'manual',
-              signal: AbortSignal.timeout(10_000),
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                text: `🚨 [ProofLoop] Automation Execution ${execRecord.runId} FAILED in project ${execRecord.automationProject.project.name}`,
-                blocks: [
-                  {
-                    type: 'section',
-                    text: {
-                      type: 'mrkdwn',
-                      text: `*🚨 Playwright Automation Execution Failed*\n*Project:* ${execRecord.automationProject.project.name}\n*Run ID:* ${execRecord.runId}\n*Trigger:* ${execRecord.trigger}\n*Results:* :x: ${failedCount} Failed | :white_check_mark: ${passedCount} Passed`,
-                    },
-                  },
-                ],
-              }),
-            });
-          }
-        }
-      } catch (slackErr) {
-        console.error(`[Job ${job.id}] Slack alert failed:`, slackErr);
-      }
-    }
-
-    console.log(`[Job ${job.id}] Completed execution ${executionId} - Status: ${status}`);
-  } catch (error) {
-    console.error(`[Job ${job.id}] Execution crashed`, error);
-    await prisma.automationExecution
-      .updateMany({
-        where: { id: executionId, status: 'RUNNING' },
-        data: { status: 'FAILED', endTime: new Date() },
-      })
-      .catch((err: unknown) => console.error(`[Job ${job.id}] Could not mark execution FAILED`, err));
-    throw error;
-  }
-}
+const queue = new Queue<ExecutionJobData>(EXECUTION_QUEUE, { connection });
+const shutdown = new AbortController();
+const processor = createJobProcessor({
+  scope,
+  runInSandbox,
+  collectArtifacts: collectNoArtifacts,
+  notifyRunFailed,
+  shutdown: shutdown.signal,
+});
 
 // Each run is a Docker container with up to SANDBOX_CPUS/SANDBOX_MEMORY: keep parallel runs low.
 const concurrency = Math.max(1, Number(process.env.WORKER_CONCURRENCY) || 1);
-const worker = new Worker<ExecutionJobData>(EXECUTION_QUEUE, processExecution, { connection, concurrency });
+const worker = new Worker<ExecutionJobData>(EXECUTION_QUEUE, processor.process, { connection, concurrency });
 
-worker.on('ready', () => {
+/** Repairs what a crash or a lost queue left behind: at startup, then periodically. */
+async function maintain(): Promise<void> {
+  try {
+    const { requeued, failed } = await reconcileRuns(queue, processor.isActive);
+    if (requeued + failed > 0) console.log(`[recovery] ${requeued} run(s) queued again, ${failed} lost run(s) marked FAILED`);
+    const removed = await sweepLeftovers(scope, async (id) => processor.isActive(id) || (await hasJobLock(connection, queue, id)));
+    if (removed > 0) console.log(`[recovery] ${removed} leftover container(s) or temp directories removed`);
+  } catch (error) {
+    console.error(`[recovery] ${(error as Error).message}`);
+  }
+}
+
+let maintenance: Promise<void> = Promise.resolve();
+let maintenanceTimer: NodeJS.Timeout | undefined;
+function scheduleMaintenance(delayMs: number): void {
+  maintenanceTimer = setTimeout(() => {
+    maintenance = maintain().finally(() => {
+      if (!shutdown.signal.aborted) scheduleMaintenance(MAINTENANCE_INTERVAL_MS);
+    });
+  }, delayMs);
+}
+
+worker.once('ready', () => {
   // Playwright's webServer config waits for this line before running tests.
   console.log('PROOFLOOP Worker ready. Listening for execution jobs...');
+  scheduleMaintenance(0);
 });
 
-worker.on('failed', (job, err) => {
-  console.error(`[Job ${job?.id}] Failed completely: ${err.message}`);
-});
+worker.on('failed', (job, error) => console.error(`[worker] Job ${job?.id} failed: ${error.message}`));
 
-// Log connection/processing errors (e.g. Redis restarts). The worker reconnects on its own.
-worker.on('error', (err) => {
-  console.error(`[worker] ${err.message}`);
-});
+// Connection and processing errors (e.g. Redis restarts). The worker reconnects on its own.
+worker.on('error', (error) => console.error(`[worker] ${error.message}`));
+queue.on('error', (error) => console.error(`[queue] ${error.message}`));
 
-// Graceful shutdown: let the in-flight job finish, then close connections.
-let shuttingDown = false;
-async function shutdown(signal: string) {
-  if (shuttingDown) return;
-  shuttingDown = true;
+/** Stops running sandboxes, hands their runs back to the queue, then closes the connections. */
+async function stop(signal: string): Promise<void> {
+  if (shutdown.signal.aborted) return;
   console.log(`[worker] ${signal} received, closing...`);
+  setTimeout(() => process.exit(1), SHUTDOWN_TIMEOUT_MS).unref();
+  clearTimeout(maintenanceTimer);
+  shutdown.abort();
   await worker.close();
+  await maintenance;
+  await queue.close();
   await prisma.$disconnect();
   connection.disconnect();
   process.exit(0);
 }
-process.on('SIGINT', () => void shutdown('SIGINT'));
-process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('SIGINT', () => void stop('SIGINT'));
+process.on('SIGTERM', () => void stop('SIGTERM'));

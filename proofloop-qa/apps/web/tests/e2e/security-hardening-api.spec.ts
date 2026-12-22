@@ -1,3 +1,4 @@
+import { API_ORIGIN, WEB_ORIGIN } from './helpers/env';
 import { test, expect, request, type APIRequestContext } from '@playwright/test';
 import { prisma } from '@proofloop/prisma';
 
@@ -6,7 +7,7 @@ import { prisma } from '@proofloop/prisma';
  * Each test reproduces the original exploit and asserts it is now blocked.
  */
 
-const API = 'http://localhost:4000/api/';
+const API = `${API_ORIGIN}/api/`;
 const runId = Date.now();
 const ORG_PREFIX = `E2E SecHardening ${runId}`;
 const PASSWORD = 'Passw0rd!';
@@ -213,9 +214,9 @@ test('SEC-09: malformed JSON / oversized bodies get JSON errors without stack tr
 test('SEC-10: CORS only allows the web app origin', async () => {
   // Act
   const evil = await anon.get('health', { headers: { Origin: 'https://evil.example' } });
-  const web = await anon.get('health', { headers: { Origin: 'http://localhost:5173' } });
+  const web = await anon.get('health', { headers: { Origin: WEB_ORIGIN } });
 
   // Assert
   expect(evil.headers()['access-control-allow-origin']).toBeUndefined();
-  expect(web.headers()['access-control-allow-origin']).toBe('http://localhost:5173');
+  expect(web.headers()['access-control-allow-origin']).toBe(WEB_ORIGIN);
 });

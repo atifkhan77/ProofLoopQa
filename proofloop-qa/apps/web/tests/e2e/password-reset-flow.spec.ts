@@ -1,3 +1,4 @@
+import { API_ORIGIN } from './helpers/env';
 import { test, expect } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import bcrypt from 'bcryptjs';
@@ -60,7 +61,7 @@ test.afterAll(async () => {
 
 test.describe('Password Reset Backend Security & API', () => {
   test('forgot-password: anti-enumeration returns 200 for non-existent email without error', async ({ request }) => {
-    const res = await request.post('http://localhost:4000/api/auth/forgot-password', {
+    const res = await request.post(`${API_ORIGIN}/api/auth/forgot-password`, {
       data: { email: 'nonexistent-random-user@example.com' },
     });
     expect(res.status()).toBe(200);
@@ -69,7 +70,7 @@ test.describe('Password Reset Backend Security & API', () => {
   });
 
   test('forgot-password: deactivated user returns 200 but does NOT generate a reset token', async ({ request }) => {
-    const res = await request.post('http://localhost:4000/api/auth/forgot-password', {
+    const res = await request.post(`${API_ORIGIN}/api/auth/forgot-password`, {
       data: { email: DEACTIVATED_EMAIL },
     });
     expect(res.status()).toBe(200);
@@ -79,7 +80,7 @@ test.describe('Password Reset Backend Security & API', () => {
   });
 
   test('forgot-password: validation rejects invalid email format', async ({ request }) => {
-    const res = await request.post('http://localhost:4000/api/auth/forgot-password', {
+    const res = await request.post(`${API_ORIGIN}/api/auth/forgot-password`, {
       data: { email: 'not-an-email' },
     });
     expect(res.status()).toBe(400);
@@ -87,7 +88,7 @@ test.describe('Password Reset Backend Security & API', () => {
 
   test('forgot-password: generates 64-char hex token and 15-minute expiry for active user', async ({ request }) => {
     const beforeTime = Date.now();
-    const res = await request.post('http://localhost:4000/api/auth/forgot-password', {
+    const res = await request.post(`${API_ORIGIN}/api/auth/forgot-password`, {
       data: { email: `  ${USER_EMAIL.toUpperCase()}  ` }, // Test trim & lowercase
     });
     expect(res.status()).toBe(200);
@@ -114,7 +115,7 @@ test.describe('Password Reset Backend Security & API', () => {
       },
     });
 
-    const res = await request.post('http://localhost:4000/api/auth/reset-password', {
+    const res = await request.post(`${API_ORIGIN}/api/auth/reset-password`, {
       data: { token: expiredToken, newPassword: 'ValidNewPassword123' },
     });
     expect(res.status()).toBe(400);
@@ -123,7 +124,7 @@ test.describe('Password Reset Backend Security & API', () => {
   });
 
   test('reset-password: rejects password with less than 8 characters', async ({ request }) => {
-    const res = await request.post('http://localhost:4000/api/auth/reset-password', {
+    const res = await request.post(`${API_ORIGIN}/api/auth/reset-password`, {
       data: { token: 'any-token', newPassword: 'short' },
     });
     expect(res.status()).toBe(400);
@@ -139,7 +140,7 @@ test.describe('Password Reset Backend Security & API', () => {
       },
     });
 
-    const res = await request.post('http://localhost:4000/api/auth/reset-password', {
+    const res = await request.post(`${API_ORIGIN}/api/auth/reset-password`, {
       data: { token: validToken, newPassword: NEW_PASSWORD },
     });
     expect(res.status()).toBe(200);
@@ -152,19 +153,19 @@ test.describe('Password Reset Backend Security & API', () => {
     expect(updatedUser.resetTokenExpiry).toBeNull();
 
     // Reusing the same token should fail
-    const reuseRes = await request.post('http://localhost:4000/api/auth/reset-password', {
+    const reuseRes = await request.post(`${API_ORIGIN}/api/auth/reset-password`, {
       data: { token: validToken, newPassword: 'AnotherPassword999' },
     });
     expect(reuseRes.status()).toBe(400);
 
     // Old password should now fail to authenticate
-    const oldLogin = await request.post('http://localhost:4000/api/auth/login', {
+    const oldLogin = await request.post(`${API_ORIGIN}/api/auth/login`, {
       data: { email: USER_EMAIL, password: INITIAL_PASSWORD },
     });
     expect(oldLogin.status()).toBe(401);
 
     // New password authenticates successfully
-    const newLogin = await request.post('http://localhost:4000/api/auth/login', {
+    const newLogin = await request.post(`${API_ORIGIN}/api/auth/login`, {
       data: { email: USER_EMAIL, password: NEW_PASSWORD },
     });
     expect(newLogin.status()).toBe(200);
@@ -177,9 +178,9 @@ test.describe('Password Reset Backend Security & API', () => {
 
   test('reset-password: tokens issued before the reset are revoked (SEC-14)', async ({ request }) => {
     // Arrange: a session from before the reset (iat has 1 s granularity, so wait past it)
-    const before = await request.post('http://localhost:4000/api/auth/login', { data: { email: USER_EMAIL, password: NEW_PASSWORD } });
+    const before = await request.post(`${API_ORIGIN}/api/auth/login`, { data: { email: USER_EMAIL, password: NEW_PASSWORD } });
     const oldToken = (await before.json()).token as string;
-    expect((await request.get('http://localhost:4000/api/auth/me', { headers: { Authorization: `Bearer ${oldToken}` } })).status()).toBe(200);
+    expect((await request.get(`${API_ORIGIN}/api/auth/me`, { headers: { Authorization: `Bearer ${oldToken}` } })).status()).toBe(200);
     await new Promise((resolve) => setTimeout(resolve, 1100));
     const resetToken = 'sec14-reset-token-1234567890abcdef1234567890abcdef';
     await prisma.user.update({
@@ -188,32 +189,32 @@ test.describe('Password Reset Backend Security & API', () => {
     });
 
     // Act
-    const reset = await request.post('http://localhost:4000/api/auth/reset-password', { data: { token: resetToken, newPassword: NEW_PASSWORD } });
+    const reset = await request.post(`${API_ORIGIN}/api/auth/reset-password`, { data: { token: resetToken, newPassword: NEW_PASSWORD } });
 
     // Assert: old session rejected, a fresh login works
     expect(reset.status()).toBe(200);
-    const stale = await request.get('http://localhost:4000/api/auth/me', { headers: { Authorization: `Bearer ${oldToken}` } });
+    const stale = await request.get(`${API_ORIGIN}/api/auth/me`, { headers: { Authorization: `Bearer ${oldToken}` } });
     expect(stale.status()).toBe(401);
     expect((await stale.json()).error).toBe('Unauthorized: Session expired after a password change');
-    const fresh = await request.post('http://localhost:4000/api/auth/login', { data: { email: USER_EMAIL, password: NEW_PASSWORD } });
+    const fresh = await request.post(`${API_ORIGIN}/api/auth/login`, { data: { email: USER_EMAIL, password: NEW_PASSWORD } });
     const freshToken = (await fresh.json()).token as string;
-    expect((await request.get('http://localhost:4000/api/auth/me', { headers: { Authorization: `Bearer ${freshToken}` } })).status()).toBe(200);
+    expect((await request.get(`${API_ORIGIN}/api/auth/me`, { headers: { Authorization: `Bearer ${freshToken}` } })).status()).toBe(200);
   });
 
   test('reset-password: the value stored in the database is not a usable token (stored hashed)', async ({ request }) => {
     // Arrange: a real reset request stores the token hash
-    await request.post('http://localhost:4000/api/auth/forgot-password', { data: { email: USER_EMAIL } });
+    await request.post(`${API_ORIGIN}/api/auth/forgot-password`, { data: { email: USER_EMAIL } });
     const stored = (await prisma.user.findUniqueOrThrow({ where: { id: userId } })).resetToken!;
     expect(stored).toMatch(/^[0-9a-f]{64}$/);
 
     // Act: someone who can read the database tries the stored value as the token
-    const res = await request.post('http://localhost:4000/api/auth/reset-password', {
+    const res = await request.post(`${API_ORIGIN}/api/auth/reset-password`, {
       data: { token: stored, newPassword: 'TakeoverPassw0rd!' },
     });
 
     // Assert
     expect(res.status()).toBe(400);
-    const login = await request.post('http://localhost:4000/api/auth/login', {
+    const login = await request.post(`${API_ORIGIN}/api/auth/login`, {
       data: { email: USER_EMAIL, password: NEW_PASSWORD },
     });
     expect(login.status()).toBe(200);
@@ -252,7 +253,7 @@ test.describe('Password Reset UI Flow', () => {
     await prisma.user.update({
       where: { id: userId },
       data: {
-        resetToken: uiResetToken,
+        resetToken: sha256(uiResetToken),
         resetTokenExpiry: new Date(Date.now() + 15 * 60 * 1000),
       },
     });

@@ -1,298 +1,207 @@
-import { useEffect, useState } from 'react';
-import { Sparkles, Bot, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { Link, useParams } from 'react-router';
+import { AlertCircle, Bot, CheckCircle2, Loader2, Sparkles } from 'lucide-react';
+import { CoveragePanel } from '@/components/ai/CoveragePanel';
+import { DraftReview } from '@/components/ai/DraftReview';
+import { ProviderStatus } from '@/components/ai/ProviderStatus';
+import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { useAuth } from '@/contexts/auth-context';
+import {
+  generateTestCases,
+  getCoverageSuggestions,
+  type CoverageSuggestions,
+  type GenerateTestCasesResponse,
+  type RequirementCoverage,
+} from '@/lib/api/ai';
 import { getProjects, type Project } from '@/lib/api/projects';
-import { api } from '@/lib/api-client';
-import { generateTestCases, type GeneratedTestCaseDraft } from '@/lib/api/ai';
+import type { TestCase } from '@/lib/api/test-cases';
+import { getApiErrorMessage } from '@/lib/api-error';
+import { canCreateTestCase } from '@/lib/permissions';
 
-interface RequirementOption {
-  id: string;
-  reqId: string;
-  title: string;
-  description: string;
+const selectClass =
+  'mt-1 block w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-primary disabled:opacity-50';
+
+interface Generation {
+  /** New per run, so that the review starts with fresh state. */
+  key: string;
+  result: GenerateTestCasesResponse;
+}
+
+interface SavedBatch {
+  projectId: string;
+  testCases: TestCase[];
 }
 
 export default function AiQaBrainPage() {
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [selectedProjectId, setSelectedProjectId] = useState<string>('');
-  const [requirements, setRequirements] = useState<RequirementOption[]>([]);
-  const [selectedReqId, setSelectedReqId] = useState<string>('');
-  const [selectedReq, setSelectedReq] = useState<RequirementOption | null>(null);
+  const { projectId: routeProjectId } = useParams();
+  const { user } = useAuth();
+  const canGenerate = canCreateTestCase(user?.role);
 
-  const [autoSave, setAutoSave] = useState<boolean>(true);
-  const [isGenerating, setIsGenerating] = useState<boolean>(false);
+  const [projects, setProjects] = useState<Project[] | null>(null);
+  const [projectId, setProjectId] = useState(routeProjectId ?? '');
+  const [requirementId, setRequirementId] = useState('');
+  const [generation, setGeneration] = useState<Generation | null>(null);
+  const [saved, setSaved] = useState<SavedBatch | null>(null);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [isConfirming, setIsConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
-  const [drafts, setDrafts] = useState<GeneratedTestCaseDraft[]>([]);
-  const [savedCases, setSavedCases] = useState<any[]>([]);
+  const { coverage, isLoading, reload } = useCoverage(projectId, setError);
 
   useEffect(() => {
     getProjects()
-      .then((data) => {
-        setProjects(data);
-        if (data.length > 0) {
-          setSelectedProjectId(data[0].id);
-        }
+      .then((list) => {
+        setProjects(list);
+        setProjectId((current) => current || (list[0]?.id ?? ''));
       })
-      .catch(() => setError('Failed to load projects'));
+      .catch((err: unknown) => {
+        setProjects([]);
+        setError(getApiErrorMessage(err, 'Failed to load projects'));
+      });
   }, []);
 
-  useEffect(() => {
-    if (!selectedProjectId) {
-      setRequirements([]);
-      setSelectedReqId('');
-      setSelectedReq(null);
-      return;
-    }
+  const requirements = [...(coverage?.requirements ?? [])].sort((a, b) => a.reqId.localeCompare(b.reqId, 'en', { numeric: true }));
+  const requirement = requirements.find(({ id }) => id === requirementId) ?? requirements[0];
 
-    // Fetch traceability / requirements for this project
-    api
-      .get(`/projects/${selectedProjectId}/traceability`)
-      .then((res: any) => {
-        const matrix = res.data?.matrix || [];
-        const reqs = matrix.map((item: any) => ({
-          id: item.requirement.id,
-          reqId: item.requirement.reqId,
-          title: item.requirement.title,
-          description: item.requirement.description || '',
-        }));
-        setRequirements(reqs);
-        if (reqs.length > 0) {
-          setSelectedReqId(reqs[0].id);
-          setSelectedReq(reqs[0]);
-        } else {
-          setSelectedReqId('');
-          setSelectedReq(null);
-        }
-      })
-      .catch(() => {
-        setRequirements([]);
-        setSelectedReqId('');
-        setSelectedReq(null);
-      });
-  }, [selectedProjectId]);
-
-  const handleRequirementChange = (reqId: string) => {
-    setSelectedReqId(reqId);
-    const found = requirements.find((r) => r.id === reqId) || null;
-    setSelectedReq(found);
-  };
-
-  const handleGenerate = async () => {
-    if (!selectedReqId) {
-      setError('Please select a requirement to analyze.');
-      return;
-    }
-
+  const generate = async () => {
+    if (!requirement) return;
     setIsGenerating(true);
     setError(null);
-    setSuccessMessage(null);
-
+    setSaved(null);
     try {
-      const response = await generateTestCases(selectedReqId, autoSave);
-      setDrafts(response.drafts || []);
-      setSavedCases(response.savedTestCases || []);
-      if (response.savedTestCases && response.savedTestCases.length > 0) {
-        setSuccessMessage(
-          `Successfully synthesized ${response.savedTestCases.length} verified test cases directly into the test suite!`,
-        );
-      } else {
-        setSuccessMessage(`Synthesized ${response.drafts.length} test case drafts.`);
-      }
-    } catch (err: any) {
-      setError(err.response?.data?.error || err.message || 'Failed to generate test cases');
+      setGeneration({ key: crypto.randomUUID(), result: await generateTestCases(requirement.id) });
+    } catch (err) {
+      setError(getApiErrorMessage(err, 'Failed to generate test cases'));
     } finally {
       setIsGenerating(false);
     }
   };
 
+  const handleSaved = (testCases: TestCase[]) => {
+    setGeneration(null);
+    setSaved({ projectId: testCases[0]?.projectId ?? projectId, testCases });
+    reload();
+  };
+
+  const changeProject = (id: string) => {
+    setProjectId(id);
+    setRequirementId('');
+    setError(null);
+  };
+
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-border pb-5">
-        <div>
-          <div className="flex items-center gap-2">
-            <div className="p-2 rounded-lg bg-primary/10 text-primary">
-              <Bot className="h-6 w-6" />
-            </div>
-            <div>
-              <h1 className="text-2xl font-bold tracking-tight text-foreground flex items-center gap-2">
-                AI QA Brain <span className="text-xs px-2 py-0.5 rounded bg-primary/20 text-primary">Intelligence</span>
-              </h1>
-              <p className="text-sm text-sidebar-foreground">
-                Autonomous test case generation, requirement gap detection, and test synthesis.
-              </p>
-            </div>
-          </div>
+      <header className="flex items-start gap-3 border-b border-border pb-5">
+        <div className="rounded-lg bg-primary/10 p-2 text-primary">
+          <Bot className="h-6 w-6" aria-hidden="true" />
         </div>
-      </div>
+        <div className="space-y-1">
+          <h1 className="text-2xl font-bold tracking-tight text-foreground">AI QA Brain</h1>
+          <p className="text-sm text-sidebar-foreground">Generate test case drafts from a requirement, review them, and save the ones you want.</p>
+          <ProviderStatus />
+        </div>
+      </header>
 
       {error && (
-        <div className="flex items-center gap-2 rounded-lg border border-red-500/20 bg-red-500/10 p-4 text-red-500 text-sm">
-          <AlertCircle className="h-5 w-5 shrink-0" />
+        <div role="alert" className="flex items-center gap-2 rounded-lg border border-red-500/20 bg-red-500/10 p-4 text-sm text-red-500">
+          <AlertCircle className="h-5 w-5 shrink-0" aria-hidden="true" />
           <span>{error}</span>
         </div>
       )}
+      {saved && <SavedNotice {...saved} />}
 
-      {successMessage && (
-        <div className="flex items-center gap-2 rounded-lg border border-emerald-500/20 bg-emerald-500/10 p-4 text-emerald-500 text-sm">
-          <CheckCircle2 className="h-5 w-5 shrink-0" />
-          <span>{successMessage}</span>
-        </div>
-      )}
-
-      {/* Control Panel */}
-      <div className="rounded-xl border border-border bg-sidebar p-6 shadow-sm space-y-4">
-        <h2 className="text-base font-semibold text-foreground flex items-center gap-2">
-          <Sparkles className="h-4 w-4 text-primary" /> Target Specification Input
-        </h2>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <section aria-labelledby="target-title" className="space-y-4 rounded-xl border border-border bg-sidebar p-4 shadow-sm sm:p-6">
+        <h2 id="target-title" className="text-base font-semibold text-foreground">Target Specification Input</h2>
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div>
-            <label className="block text-xs font-medium text-sidebar-foreground mb-1">Select Project</label>
-            <select
-              value={selectedProjectId}
-              onChange={(e) => setSelectedProjectId(e.target.value)}
-              className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
-            >
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
+            <label htmlFor="ai-project" className="block text-xs font-medium text-sidebar-foreground">Project</label>
+            <select id="ai-project" className={selectClass} value={projectId} disabled={!projects?.length} onChange={(e) => changeProject(e.target.value)}>
+              {projects?.length === 0 && <option value="">No projects found</option>}
+              {projects?.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
             </select>
           </div>
-
           <div>
-            <label className="block text-xs font-medium text-sidebar-foreground mb-1">Select Requirement</label>
-            <select
-              value={selectedReqId}
-              onChange={(e) => handleRequirementChange(e.target.value)}
-              disabled={requirements.length === 0}
-              className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-primary disabled:opacity-50"
-            >
-              {requirements.length === 0 ? (
-                <option value="">No requirements found for this project</option>
-              ) : (
-                requirements.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    [{r.reqId}] {r.title}
-                  </option>
-                ))
-              )}
+            <label htmlFor="ai-requirement" className="block text-xs font-medium text-sidebar-foreground">Requirement</label>
+            <select id="ai-requirement" className={selectClass} value={requirement?.id ?? ''} disabled={!requirement} onChange={(e) => setRequirementId(e.target.value)}>
+              {!requirement && <option value="">{isLoading ? 'Loading requirements…' : 'No requirements found for this project'}</option>}
+              {requirements.map(({ id, reqId, title }) => <option key={id} value={id}>{reqId}: {title}</option>)}
             </select>
           </div>
         </div>
-
-        {selectedReq && (
-          <div className="mt-4 p-4 rounded-lg bg-background border border-border space-y-2">
-            <div className="flex items-center justify-between text-xs text-sidebar-foreground">
-              <span className="font-mono text-primary font-semibold">{selectedReq.reqId}</span>
-              <span className="text-muted-foreground">Specification Context</span>
-            </div>
-            <h3 className="text-sm font-medium text-foreground">{selectedReq.title}</h3>
-            <p className="text-xs text-sidebar-foreground whitespace-pre-wrap">
-              {selectedReq.description || 'No detailed description provided.'}
-            </p>
-          </div>
-        )}
-
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pt-2">
-          <label className="flex items-center gap-2 text-sm text-sidebar-foreground cursor-pointer">
-            <input
-              type="checkbox"
-              checked={autoSave}
-              onChange={(e) => setAutoSave(e.target.checked)}
-              className="rounded border-border text-primary focus:ring-primary"
-            />
-            <span>Auto-save generated test cases to project test suite (TC-NNN)</span>
-          </label>
-
-          <button
-            type="button"
-            onClick={handleGenerate}
-            disabled={isGenerating || !selectedReqId}
-            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-md bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground shadow hover:bg-primary/90 transition-colors disabled:opacity-50"
-          >
-            {isGenerating ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" /> Synthesizing Tests...
-              </>
-            ) : (
-              <>
-                <Sparkles className="h-4 w-4" /> Synthesize Test Cases
-              </>
-            )}
-          </button>
+        {requirement && <RequirementPreview requirement={requirement} />}
+        <div className="flex flex-wrap items-center justify-end gap-3">
+          {!canGenerate && <p className="text-sm text-sidebar-foreground">Your role can view coverage but not generate test cases.</p>}
+          <Button onClick={() => (generation ? setIsConfirming(true) : void generate())} disabled={!canGenerate || !requirement || isGenerating}>
+            {isGenerating ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Sparkles aria-hidden="true" />}
+            {isGenerating ? 'Generating drafts…' : 'Synthesize Test Cases'}
+          </Button>
         </div>
-      </div>
+      </section>
 
-      {/* Generated Test Cases Output */}
-      {drafts.length > 0 && (
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-semibold text-foreground">
-              Generated Test Suite ({drafts.length} Cases)
-            </h2>
-            {savedCases.length > 0 && (
-              <span className="text-xs font-medium text-emerald-500 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
-                All Persisted as Active Tests
-              </span>
-            )}
-          </div>
+      {generation && <DraftReview key={generation.key} result={generation.result} onSaved={handleSaved} />}
+      {coverage && <CoveragePanel coverage={coverage} onSelect={setRequirementId} />}
+      <ConfirmDialog
+        open={isConfirming}
+        title="Replace the current drafts?"
+        description="The drafts below are not saved. Generating again discards them and your edits."
+        confirmLabel="Discard and generate"
+        onConfirm={async () => void generate()}
+        onClose={() => setIsConfirming(false)}
+      />
+    </div>
+  );
+}
 
-          <div className="grid grid-cols-1 gap-4">
-            {drafts.map((draft, idx) => {
-              const saved = savedCases[idx];
-              return (
-                <div
-                  key={idx}
-                  className="rounded-xl border border-border bg-sidebar p-5 shadow-sm space-y-3"
-                >
-                  <div className="flex items-start justify-between gap-4">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-xs font-semibold px-2 py-0.5 rounded bg-primary/10 text-primary">
-                          {saved ? saved.tcId : `Draft #${idx + 1}`}
-                        </span>
-                        <h3 className="text-sm font-semibold text-foreground">{draft.title}</h3>
-                      </div>
-                      <p className="text-xs text-sidebar-foreground mt-1">{draft.description}</p>
-                    </div>
-                  </div>
+/** Coverage of the selected project. Answers for a project that is no longer selected are dropped. */
+function useCoverage(projectId: string, onError: (message: string) => void) {
+  const [loaded, setLoaded] = useState<{ projectId: string; coverage: CoverageSuggestions | null } | null>(null);
+  const [version, setVersion] = useState(0);
 
-                  {draft.preconditions && (
-                    <div className="text-xs text-muted-foreground bg-background p-2.5 rounded border border-border">
-                      <strong className="text-foreground">Preconditions: </strong>
-                      {draft.preconditions}
-                    </div>
-                  )}
+  useEffect(() => {
+    if (!projectId) return;
+    let isCurrent = true;
+    getCoverageSuggestions(projectId)
+      .then((coverage) => isCurrent && setLoaded({ projectId, coverage }))
+      .catch((err: unknown) => {
+        if (!isCurrent) return;
+        setLoaded({ projectId, coverage: null });
+        onError(getApiErrorMessage(err, 'Failed to load requirements'));
+      });
+    return () => {
+      isCurrent = false;
+    };
+  }, [projectId, version, onError]);
 
-                  <div className="overflow-x-auto rounded-lg border border-border">
-                    <table className="min-w-full divide-y divide-border text-xs">
-                      <thead className="bg-sidebar-accent">
-                        <tr>
-                          <th className="px-3 py-2 text-left font-medium text-sidebar-foreground w-12">Step</th>
-                          <th className="px-4 py-2 text-left font-medium text-sidebar-foreground">Action</th>
-                          <th className="px-4 py-2 text-left font-medium text-sidebar-foreground">Expected Result</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-border bg-sidebar">
-                        {draft.steps.map((st) => (
-                          <tr key={st.stepNumber}>
-                            <td className="px-3 py-2 text-muted-foreground font-mono">{st.stepNumber}</td>
-                            <td className="px-4 py-2 text-foreground">{st.action}</td>
-                            <td className="px-4 py-2 text-sidebar-foreground">{st.expectedResult}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
+  const isLoaded = loaded?.projectId === projectId;
+  return {
+    coverage: isLoaded ? loaded.coverage : null,
+    isLoading: projectId !== '' && !isLoaded,
+    reload: useCallback(() => setVersion((current) => current + 1), []),
+  };
+}
+
+function RequirementPreview({ requirement }: { requirement: RequirementCoverage }) {
+  return (
+    <div className="space-y-2 rounded-lg border border-border bg-background p-4 text-sm">
+      <h3 className="break-words font-medium text-foreground">{requirement.title}</h3>
+      <p className="whitespace-pre-wrap break-words text-sidebar-foreground">{requirement.description}</p>
+      {requirement.acceptanceCriteria.length > 0 && (
+        <ul aria-label="Acceptance criteria" className="list-disc space-y-1 pl-5 text-sidebar-foreground">
+          {requirement.acceptanceCriteria.map((criterion, index) => <li key={index} className="break-words">{criterion}</li>)}
+        </ul>
       )}
+    </div>
+  );
+}
+
+function SavedNotice({ projectId, testCases }: SavedBatch) {
+  return (
+    <div role="status" className="flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-4 text-sm text-foreground">
+      <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-500" aria-hidden="true" />
+      <span>
+        Saved {testCases.length} test {testCases.length === 1 ? 'case' : 'cases'}: {testCases.map(({ tcId }) => tcId).join(', ')}.{' '}
+        <Link to={`/projects/${projectId}/test-cases`} className="font-medium text-primary underline underline-offset-2">Open test cases</Link>
+      </span>
     </div>
   );
 }

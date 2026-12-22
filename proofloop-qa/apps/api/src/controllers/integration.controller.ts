@@ -1,220 +1,128 @@
 import { Response } from 'express';
+import type { Project } from '@proofloop/prisma';
 import { prisma } from '../db';
 import { AuthRequest } from '../middlewares/auth.middleware';
+import { sendSlackWebhook, testJiraConnection } from '../services/integration.service';
+import { toIntegrationView } from '../services/integrations/credentials';
+import { configError, notFound, sendIntegrationError } from '../services/integrations/integration-error';
+import * as jiraSync from '../services/integrations/jira-sync.service';
+import * as settings from '../services/integrations/settings.service';
+import { findOwnProject } from '../utils/access';
 import {
-  upsertSlackIntegrationSchema,
-  upsertJiraIntegrationSchema,
-  testSlackSchema,
+  integrationTypeParam,
+  syncDefectSchema,
+  syncDefectsQuerySchema,
+  syncProjectSchema,
   testJiraSchema,
+  testSlackSchema,
+  toggleIntegrationSchema,
+  upsertJiraIntegrationSchema,
+  upsertSlackIntegrationSchema,
 } from '../validations/integration.validation';
-import {
-  sendSlackWebhook,
-  testJiraConnection,
-  createJiraIssueForDefect,
-} from '../services/integration.service';
-import { handleError } from '../utils/http-error';
-import { assertSafeUrl, isSsrfError } from '../utils/ssrf-guard';
 
-/**
- * Mask secrets. The Jira token is masked for everyone; the Slack webhook URL is itself a
- * credential (anyone holding it can post to the channel), so only roles that may edit
- * integrations (ADMIN, QA_LEAD) see it.
- */
-const redactIntegration = <T extends { jiraApiToken: string | null; webhookUrl: string | null }>(
-  integration: T,
-  canManage: boolean,
-) => {
-  const result: T & { hasJiraApiToken: boolean; hasWebhookUrl: boolean } = {
-    ...integration,
-    hasJiraApiToken: !!integration.jiraApiToken,
-    hasWebhookUrl: !!integration.webhookUrl,
-  };
-  if (result.jiraApiToken) result.jiraApiToken = '********';
-  if (result.webhookUrl && !canManage) result.webhookUrl = '********';
-  return result;
-};
+type Handler = (req: AuthRequest, res: Response) => Promise<void>;
 
-export const getProjectIntegrations = async (req: AuthRequest, res: Response): Promise<void> => {
+/** Maps every failure to its response, so that the handlers below hold only the success path. */
+const handler = (run: Handler): Handler => async (req, res) => {
   try {
-    const { projectId } = req.params;
-
-    const project = await prisma.project.findFirst({
-      where: { id: projectId, organizationId: req.user!.organizationId },
-    });
-
-    if (!project) {
-      res.status(404).json({ error: 'Project not found' });
-      return;
-    }
-
-    const integrations = await prisma.integration.findMany({
-      where: { projectId: project.id },
-    });
-
-    const canManage = req.user?.role === 'ADMIN' || req.user?.role === 'QA_LEAD';
-    const redacted = integrations.map((it) => redactIntegration(it, canManage));
-
-    res.json(redacted);
+    await run(req, res);
   } catch (error) {
-    handleError(error, res);
+    sendIntegrationError(error, res);
   }
 };
 
-export const upsertSlackIntegration = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    const { projectId } = req.params;
-    const data = upsertSlackIntegrationSchema.parse(req.body);
+async function requireProject(req: AuthRequest): Promise<Project> {
+  const project = await findOwnProject(req.params.projectId, req.user!.organizationId);
+  if (!project) throw notFound('Project');
+  return project;
+}
 
-    const project = await prisma.project.findFirst({
-      where: { id: projectId, organizationId: req.user!.organizationId },
-    });
+export const getProjectIntegrations = handler(async (req, res) => {
+  const project = await requireProject(req);
+  const integrations = await prisma.integration.findMany({ where: { projectId: project.id } });
+  const canManage = req.user!.role === 'ADMIN' || req.user!.role === 'QA_LEAD';
+  res.json(integrations.map((integration) => toIntegrationView(integration, canManage)));
+});
 
-    if (!project) {
-      res.status(404).json({ error: 'Project not found' });
-      return;
-    }
+// The routes below that return settings admit only roles that may manage them.
 
-    // Checked at save time too: the worker posts failure alerts to this URL.
-    try {
-      await assertSafeUrl(data.webhookUrl);
-    } catch (error) {
-      res.status(400).json({
-        error: isSsrfError(error) ? (error as Error).message : 'Webhook host could not be resolved',
-      });
-      return;
-    }
+export const upsertSlackIntegration = handler(async (req, res) => {
+  const data = upsertSlackIntegrationSchema.parse(req.body);
+  const project = await requireProject(req);
+  res.json(toIntegrationView(await settings.saveSlack(req.user!, project.id, data), true));
+});
 
-    const integration = await prisma.integration.upsert({
-      where: {
-        projectId_type: {
-          projectId: project.id,
-          type: 'SLACK',
-        },
-      },
-      update: {
-        enabled: data.enabled,
-        webhookUrl: data.webhookUrl,
-        channel: data.channel ?? null,
-      },
-      create: {
-        projectId: project.id,
-        type: 'SLACK',
-        name: 'Slack Alerts',
-        enabled: data.enabled,
-        webhookUrl: data.webhookUrl,
-        channel: data.channel ?? null,
-      },
-    });
+export const upsertJiraIntegration = handler(async (req, res) => {
+  const data = upsertJiraIntegrationSchema.parse(req.body);
+  const project = await requireProject(req);
+  res.json(toIntegrationView(await settings.saveJira(req.user!, project.id, data), true));
+});
 
-    res.json(integration);
-  } catch (error) {
-    handleError(error, res);
+export const toggleIntegration = handler(async (req, res) => {
+  const { type } = integrationTypeParam.parse(req.params);
+  const { enabled } = toggleIntegrationSchema.parse(req.body);
+  const project = await requireProject(req);
+  res.json(toIntegrationView(await settings.setEnabled(req.user!, project.id, type, enabled), true));
+});
+
+export const deleteIntegration = handler(async (req, res) => {
+  const { type } = integrationTypeParam.parse(req.params);
+  const project = await requireProject(req);
+  await settings.deleteIntegration(req.user!, project.id, type);
+  res.status(204).end();
+});
+
+/** The project matters only for stored credentials: values from the form can be tested before a save. */
+export const testSlackIntegration = handler(async (req, res) => {
+  const { webhookUrl } = testSlackSchema.parse(req.body);
+  const url = webhookUrl ?? (await settings.storedWebhook((await requireProject(req)).id));
+  const result = await sendSlackWebhook(url, {
+    text: '👋 Test notification from ProofLoop QA Platform! Slack webhook integration is working properly.',
+  });
+  if (!result.success) throw configError(result.error || 'Failed to send test message to Slack');
+  res.json({ message: 'Slack test notification sent successfully' });
+});
+
+export const testJira = handler(async (req, res) => {
+  const data = testJiraSchema.parse(req.body);
+  const { jiraHost, jiraEmail, jiraApiToken, jiraProjectKey } = data;
+  const access = jiraApiToken
+    ? { jiraHost, jiraEmail, jiraApiToken }
+    : await settings.storedJiraAccess((await requireProject(req)).id, data);
+  const result = await testJiraConnection({ ...access, jiraProjectKey });
+  if (!result.success) throw configError(result.error || 'Failed to connect to Jira');
+  res.json({ message: 'Jira connection verified successfully' });
+});
+
+/** Creates the issue when the defect has none; otherwise reads the status of the linked issue. */
+export const syncDefectToJira = handler(async (req, res) => {
+  const { projectId, defectId } = req.params;
+  const { applyStatus } = syncDefectSchema.parse(req.body ?? {});
+  const defect = await prisma.defect.findFirst({
+    where: { id: defectId, projectId, project: { organizationId: req.user!.organizationId } },
+  });
+  if (!defect) throw notFound('Defect');
+
+  if (!defect.jiraTicketId) {
+    const { issueKey, created } = await jiraSync.pushDefect(req.user!, projectId, defect);
+    res.json({ success: true, jiraTicketId: issueKey, created });
+    return;
   }
-};
+  const config = await jiraSync.loadJiraConfig(projectId);
+  const pulled = await jiraSync.pullDefect(req.user!, config, defect, applyStatus);
+  res.json({ success: true, created: false, ...pulled });
+});
 
-export const upsertJiraIntegration = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    const { projectId } = req.params;
-    const data = upsertJiraIntegrationSchema.parse(req.body);
+export const syncProjectFromJira = handler(async (req, res) => {
+  const options = syncProjectSchema.parse(req.body ?? {});
+  const project = await requireProject(req);
+  res.json(await jiraSync.pullProject(req.user!, project.id, options));
+});
 
-    const project = await prisma.project.findFirst({
-      where: { id: projectId, organizationId: req.user!.organizationId },
-    });
-
-    if (!project) {
-      res.status(404).json({ error: 'Project not found' });
-      return;
-    }
-
-    const integration = await prisma.integration.upsert({
-      where: {
-        projectId_type: {
-          projectId: project.id,
-          type: 'JIRA',
-        },
-      },
-      update: {
-        enabled: data.enabled,
-        jiraHost: data.jiraHost,
-        jiraEmail: data.jiraEmail,
-        jiraApiToken: data.jiraApiToken,
-        jiraProjectKey: data.jiraProjectKey,
-        jiraIssueType: data.jiraIssueType,
-      },
-      create: {
-        projectId: project.id,
-        type: 'JIRA',
-        name: 'Jira 2-Way Sync',
-        enabled: data.enabled,
-        jiraHost: data.jiraHost,
-        jiraEmail: data.jiraEmail,
-        jiraApiToken: data.jiraApiToken,
-        jiraProjectKey: data.jiraProjectKey,
-        jiraIssueType: data.jiraIssueType,
-      },
-    });
-
-    res.json(redactIntegration(integration, false));
-  } catch (error) {
-    handleError(error, res);
-  }
-};
-
-export const testSlackIntegration = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    const data = testSlackSchema.parse(req.body);
-    const result = await sendSlackWebhook(data.webhookUrl, {
-      text: '👋 Test notification from ProofLoop QA Platform! Slack webhook integration is working properly.',
-    });
-
-    if (!result.success) {
-      res.status(400).json({ error: result.error || 'Failed to send test message to Slack' });
-      return;
-    }
-
-    res.json({ message: 'Slack test notification sent successfully' });
-  } catch (error) {
-    handleError(error, res);
-  }
-};
-
-export const testJira = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    const data = testJiraSchema.parse(req.body);
-    const result = await testJiraConnection(data);
-
-    if (!result.success) {
-      res.status(400).json({ error: result.error || 'Failed to connect to Jira' });
-      return;
-    }
-
-    res.json({ message: 'Jira connection verified successfully' });
-  } catch (error) {
-    handleError(error, res);
-  }
-};
-
-export const syncDefectToJira = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    const { projectId, defectId } = req.params;
-
-    const defect = await prisma.defect.findFirst({
-      where: { id: defectId, projectId, project: { organizationId: req.user!.organizationId } },
-    });
-
-    if (!defect) {
-      res.status(404).json({ error: 'Defect not found' });
-      return;
-    }
-
-    const jiraKey = await createJiraIssueForDefect(projectId, defect);
-    if (!jiraKey) {
-      res.status(400).json({ error: 'Jira sync failed. Check that Jira integration is enabled and configured.' });
-      return;
-    }
-
-    res.json({ success: true, jiraTicketId: jiraKey });
-  } catch (error) {
-    handleError(error, res);
-  }
-};
+export const getSyncDefects = handler(async (req, res) => {
+  const query = syncDefectsQuerySchema.parse(req.query);
+  const project = await requireProject(req);
+  const { total, items } = await jiraSync.listSyncDefects(project.id, query);
+  res.setHeader('X-Total-Count', String(total));
+  res.json(items);
+});

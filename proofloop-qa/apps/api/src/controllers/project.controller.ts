@@ -1,22 +1,22 @@
 import { Response } from 'express';
 import { prisma } from '../db';
 import { AuthRequest } from '../middlewares/auth.middleware';
-import { createProjectSchema, createModuleSchema } from '../validations/project.validation';
+import { getDashboardSummary } from '../services/dashboard/dashboard.service';
+import {
+  countProjectContent, createModuleFor, createProjectFor, deleteProjectFor, updateProjectFor,
+} from '../services/projects/project.service';
+import { findOwnProject } from '../utils/access';
 import { handleError, isUniqueViolation } from '../utils/http-error';
+import { createModuleSchema, createProjectSchema, updateProjectSchema } from '../validations/project.validation';
+
+const notFound = (res: Response) => {
+  res.status(404).json({ error: 'Project not found' });
+};
 
 export const createProject = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const data = createProjectSchema.parse(req.body);
-
-    const project = await prisma.project.create({
-      data: {
-        name: data.name,
-        description: data.description,
-        organizationId: req.user!.organizationId,
-      },
-    });
-
-    res.status(201).json(project);
+    res.status(201).json(await createProjectFor(req.user!, data));
   } catch (error) {
     handleError(error, res);
   }
@@ -35,20 +35,50 @@ export const getProjects = async (req: AuthRequest, res: Response): Promise<void
   }
 };
 
+export const getDashboard = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    res.json(await getDashboardSummary(req.user!));
+  } catch (error) {
+    handleError(error, res);
+  }
+};
+
 export const getProjectById = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const { projectId } = req.params;
-
-    const project = await prisma.project.findFirst({
-      where: { id: projectId, organizationId: req.user!.organizationId },
-    });
-
-    if (!project) {
-      res.status(404).json({ error: 'Project not found' });
-      return;
-    }
-
+    const project = await findOwnProject(req.params.projectId, req.user!.organizationId);
+    if (!project) return notFound(res);
     res.json(project);
+  } catch (error) {
+    handleError(error, res);
+  }
+};
+
+export const patchProject = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const data = updateProjectSchema.parse(req.body);
+    const project = await updateProjectFor(req.user!, req.params.projectId, data);
+    if (!project) return notFound(res);
+    res.json(project);
+  } catch (error) {
+    handleError(error, res);
+  }
+};
+
+/** What DELETE /:projectId would remove. */
+export const getDeletionImpact = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const project = await findOwnProject(req.params.projectId, req.user!.organizationId);
+    if (!project) return notFound(res);
+    res.json({ name: project.name, counts: await countProjectContent(project.id) });
+  } catch (error) {
+    handleError(error, res);
+  }
+};
+
+export const removeProject = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    if (!(await deleteProjectFor(req.user!, req.params.projectId))) return notFound(res);
+    res.status(204).end();
   } catch (error) {
     handleError(error, res);
   }
@@ -56,28 +86,11 @@ export const getProjectById = async (req: AuthRequest, res: Response): Promise<v
 
 export const createModule = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const { projectId } = req.params;
     const data = createModuleSchema.parse(req.body);
-
-    // Verify the project exists AND belongs to the user's organization
-    const project = await prisma.project.findFirst({
-      where: { id: projectId, organizationId: req.user!.organizationId },
-    });
-
-    if (!project) {
-      res.status(404).json({ error: 'Project not found' });
-      return;
-    }
-
-    const module = await prisma.module.create({
-      data: {
-        name: data.name,
-        description: data.description,
-        projectId: project.id,
-      },
-    });
-
-    res.status(201).json(module);
+    // The project must exist AND belong to the user's organization.
+    const project = await findOwnProject(req.params.projectId, req.user!.organizationId);
+    if (!project) return notFound(res);
+    res.status(201).json(await createModuleFor(req.user!, project.id, data));
   } catch (error) {
     // Module has @@unique([projectId, name]) in schema.prisma.
     if (isUniqueViolation(error)) {
@@ -90,18 +103,8 @@ export const createModule = async (req: AuthRequest, res: Response): Promise<voi
 
 export const getModules = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const { projectId } = req.params;
-
-    // Verify access to the parent project first
-    const project = await prisma.project.findFirst({
-      where: { id: projectId, organizationId: req.user!.organizationId },
-    });
-
-    if (!project) {
-      res.status(404).json({ error: 'Project not found' });
-      return;
-    }
-
+    const project = await findOwnProject(req.params.projectId, req.user!.organizationId);
+    if (!project) return notFound(res);
     const modules = await prisma.module.findMany({
       where: { projectId: project.id },
       orderBy: { createdAt: 'desc' },
@@ -115,26 +118,11 @@ export const getModules = async (req: AuthRequest, res: Response): Promise<void>
 
 export const getProjectMembers = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const { projectId } = req.params;
-
-    const project = await prisma.project.findFirst({
-      where: { id: projectId, organizationId: req.user!.organizationId },
-    });
-
-    if (!project) {
-      res.status(404).json({ error: 'Project not found' });
-      return;
-    }
-
+    const project = await findOwnProject(req.params.projectId, req.user!.organizationId);
+    if (!project) return notFound(res);
     const members = await prisma.user.findMany({
       where: { organizationId: req.user!.organizationId, deletedAt: null },
-      select: {
-        id: true,
-        email: true,
-        firstName: true,
-        lastName: true,
-        role: true,
-      },
+      select: { id: true, email: true, firstName: true, lastName: true, role: true },
       orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
     });
 

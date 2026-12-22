@@ -21,32 +21,43 @@ model Organization {
   projects  Project[]
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
+
+  invitations Invitation[]
+  apiTokens   ApiToken[]
+  auditLogs   AuditLog[]
 }
 
 model User {
-  id             String       @id @default(uuid())
-  email          String       @unique
-  passwordHash   String
-  firstName      String
-  lastName       String
-  role           Role         @default(VIEWER)
+  id                String       @id @default(uuid())
+  email             String       @unique
+  passwordHash      String
+  firstName         String
+  lastName          String
+  role              Role         @default(VIEWER)
   // Soft delete (deactivation): the row stays so historical defects/assignments keep their
   // user (Defect.reporter is Restrict, DEF-02). Deactivated users cannot log in or use tokens.
-  deletedAt      DateTime?
+  deletedAt         DateTime?
   // Password Reset Support
-  resetToken        String?   @unique
+  resetToken        String?      @unique
   resetTokenExpiry  DateTime?
   // Tokens issued before this moment are rejected (SEC-14: a password reset ends old sessions).
   passwordChangedAt DateTime?
-  organizationId String
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  createdAt      DateTime     @default(now())
-  updatedAt      DateTime     @updatedAt
+  organizationId    String
+  organization      Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
 
-  reportedDefects Defect[]   @relation("ReportedDefects")
-  assignedDefects Defect[]   @relation("AssignedDefects")
+  reportedDefects Defect[]        @relation("ReportedDefects")
+  assignedDefects Defect[]        @relation("AssignedDefects")
   testExecutions  TestExecution[]
   auditLogs       AuditLog[]
+
+  sentInvitations   Invitation[]
+  apiTokens         ApiToken[]
+  defectComments    DefectComment[]
+  gateEvaluations   QualityGateEvaluation[]
+  collectionRuns    ApiCollectionRun[]
+  databaseCheckRuns DatabaseCheckRun[]
 
   @@index([organizationId])
 }
@@ -70,6 +81,8 @@ model Project {
   createdAt          DateTime             @default(now())
   updatedAt          DateTime             @updatedAt
 
+  gateEvaluations QualityGateEvaluation[]
+
   @@index([organizationId])
 }
 
@@ -77,16 +90,19 @@ model ProjectEnvironment {
   id                 String   @id @default(uuid())
   name               String // e.g., STAGING, PRODUCTION, UAT
   baseUrl            String?
-  dbConnectionString String?  // Database Sentinel target database
+  dbConnectionString String? // Database Sentinel target database
   projectId          String
-  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  project            Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
 
   executions    AutomationExecution[]
   apiExecutions ApiExecution[]
   variables     EnvironmentVariable[]
   testCycles    TestCycle[]
+
+  databaseChecks DatabaseCheck[]
+  collectionRuns ApiCollectionRun[]
 
   @@unique([projectId, name])
 }
@@ -96,7 +112,7 @@ model ProjectEnvironment {
 model EnvironmentVariable {
   id       String  @id @default(uuid())
   key      String // e.g. API_TOKEN
-  value    String // NOTE: stored in plain text (no encryption at rest yet, see ISSUE-LOG)
+  value    String // encrypted with @proofloop/shared encryptSecret; rows without the enc: prefix are legacy plaintext
   isSecret Boolean @default(false)
 
   environmentId String
@@ -138,6 +154,8 @@ model Requirement {
   createdAt           DateTime             @default(now())
   updatedAt           DateTime             @updatedAt
 
+  status String @default("DRAFT") // DRAFT, IN_REVIEW, APPROVED
+
   @@unique([projectId, reqId])
   @@index([moduleId])
 }
@@ -167,11 +185,15 @@ model Risk {
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
 
+  status              String @default("OPEN") // OPEN, MITIGATED, ACCEPTED, CLOSED
+  residualProbability Int? // 1-5, after mitigation
+  residualImpact      Int? // 1-5, after mitigation
+
   @@index([requirementId])
 }
 
 model TestCase {
-  id               String       @id @default(uuid())
+  id               String            @id @default(uuid())
   tcId             String // e.g., TC-001
   title            String
   description      String?
@@ -181,15 +203,17 @@ model TestCase {
   testType         String // UI, API, DATABASE, REGRESSION
   automationStatus String // MANUAL, AUTOMATED, IN_PROGRESS
   projectId        String
-  project          Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  project          Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
   requirementId    String?
-  requirement      Requirement? @relation(fields: [requirementId], references: [id], onDelete: SetNull)
+  requirement      Requirement?      @relation(fields: [requirementId], references: [id], onDelete: SetNull)
   steps            TestStep[]
   defects          Defect[]
   testExecutions   TestExecution[]
   generatedScripts GeneratedScript[]
-  createdAt        DateTime     @default(now())
-  updatedAt        DateTime     @updatedAt
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  tags String[] @default([])
 
   @@unique([projectId, tcId])
   @@index([requirementId])
@@ -248,6 +272,12 @@ model Defect {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  rootCauseAnalysis Json? // structured result behind rootCauseHypothesis
+  closedAt          DateTime?
+  jiraStatus        String?
+  jiraSyncedAt      DateTime?
+  comments          DefectComment[]
+
   @@unique([projectId, bugId])
   @@index([projectId, createdAt]) // paged list, newest first (PERF-03)
   @@index([status])
@@ -268,8 +298,14 @@ model AuditLog {
   details    Json?
   createdAt  DateTime @default(now())
 
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  projectId      String?
+
   @@index([entityType, entityId])
   @@index([userId])
+  @@index([organizationId, createdAt])
+  @@index([projectId, createdAt])
 }
 
 // ---------- Module 5: Automation Lab ----------
@@ -297,10 +333,10 @@ model AutomationProject {
 // (automation project, test case); regenerating replaces the code and resets it to DRAFT.
 // Only APPROVED scripts are executed by apps/worker.
 model GeneratedScript {
-  id       String @id @default(uuid())
+  id       String  @id @default(uuid())
   fileName String // e.g. tc-001-login-succeeds.spec.ts (validated: no path separators)
   code     String
-  status   String @default("DRAFT") // DRAFT, APPROVED
+  status   String  @default("DRAFT") // DRAFT, APPROVED
   source   String // AI, TEMPLATE
   model    String? // LLM model id when source = AI
 
@@ -347,6 +383,8 @@ model AutomationExecution {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  rootCauseAnalysis Json? // structured result behind rootCauseHypothesis
+
   @@unique([automationProjectId, runId])
   @@index([environmentId])
 }
@@ -364,11 +402,13 @@ model ApiCollection {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  runs ApiCollectionRun[]
+
   @@unique([projectId, name])
 }
 
 model ApiRequest {
-  id             String  @id @default(uuid())
+  id             String @id @default(uuid())
   name           String
   method         String // GET, POST, PUT, PATCH, DELETE
   endpoint       String
@@ -377,7 +417,7 @@ model ApiRequest {
   body           Json? // NULL = no body
   auth           Json?
   assertions     Json? // validation rules (status, schema, logic)
-  sequenceNumber Int     @default(1) // server-assigned, 1..n per collection
+  sequenceNumber Int    @default(1) // server-assigned, 1..n per collection
 
   collectionId String
   collection   ApiCollection  @relation(fields: [collectionId], references: [id], onDelete: Cascade)
@@ -407,8 +447,14 @@ model ApiExecution {
 
   createdAt DateTime @default(now())
 
+  responseHeaders  Json?
+  assertionResults Json? // [{ type, target, expected, actual, passed }]
+  collectionRunId  String?
+  collectionRun    ApiCollectionRun? @relation(fields: [collectionRunId], references: [id], onDelete: SetNull)
+
   @@index([requestId])
   @@index([environmentId])
+  @@index([collectionRunId])
 }
 
 // ---------- Module 12: Integrations Engine ----------
@@ -419,10 +465,10 @@ enum IntegrationType {
 }
 
 model Integration {
-  id        String          @id @default(uuid())
-  type      IntegrationType
-  name      String?
-  enabled   Boolean         @default(true)
+  id      String          @id @default(uuid())
+  type    IntegrationType
+  name    String?
+  enabled Boolean         @default(true)
 
   // Slack config
   webhookUrl String?
@@ -448,11 +494,11 @@ model Integration {
 // ---------- Phase D: Test Runs & Execution Cycles ----------
 
 model TestCycle {
-  id          String   @id @default(uuid())
-  cycleId     String   // e.g., CYC-001
+  id          String  @id @default(uuid())
+  cycleId     String // e.g., CYC-001
   name        String
   description String?
-  status      String   @default("PLANNED") // PLANNED, IN_PROGRESS, COMPLETED, ABORTED
+  status      String  @default("PLANNED") // PLANNED, IN_PROGRESS, COMPLETED, ABORTED
 
   environmentId String?
   environment   ProjectEnvironment? @relation(fields: [environmentId], references: [id], onDelete: SetNull)
@@ -471,8 +517,8 @@ model TestCycle {
 }
 
 model TestExecution {
-  id     String @id @default(uuid())
-  status String @default("PENDING") // PENDING, PASSED, FAILED, SKIPPED, BLOCKED
+  id     String  @id @default(uuid())
+  status String  @default("PENDING") // PENDING, PASSED, FAILED, SKIPPED, BLOCKED
   notes  String?
 
   testCycleId String
@@ -509,5 +555,158 @@ model QualityGateConfig {
   createdAt                   DateTime @default(now())
   updatedAt                   DateTime @updatedAt
 
+  minPassRate            Int @default(0) // percent, 0 = not enforced
+  minRequirementCoverage Int @default(0) // percent, 0 = not enforced
+
   @@index([projectId])
+}
+
+// One saved evaluation of the release gate (immutable history).
+model QualityGateEvaluation {
+  id              String  @id @default(uuid())
+  projectId       String
+  project         Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  releaseName     String?
+  status          String // GO, NO_GO
+  blockingReasons Json
+  metrics         Json
+  config          Json // thresholds used
+
+  evaluatedById String?
+  evaluatedBy   User?   @relation(fields: [evaluatedById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+
+  @@index([projectId, createdAt])
+  @@index([evaluatedById])
+}
+
+// ---------- Module 10: Defect discussion ----------
+
+model DefectComment {
+  id       String  @id @default(uuid())
+  body     String
+  defectId String
+  defect   Defect  @relation(fields: [defectId], references: [id], onDelete: Cascade)
+  authorId String?
+  author   User?   @relation(fields: [authorId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([defectId, createdAt])
+  @@index([authorId])
+}
+
+// ---------- Module 6: Collection runs ----------
+
+model ApiCollectionRun {
+  id          String @id @default(uuid())
+  status      String // RUNNING, PASSED, FAILED
+  passedCount Int    @default(0)
+  failedCount Int    @default(0)
+
+  collectionId String
+  collection   ApiCollection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+
+  environmentId String?
+  environment   ProjectEnvironment? @relation(fields: [environmentId], references: [id], onDelete: SetNull)
+
+  triggeredById String?
+  triggeredBy   User?   @relation(fields: [triggeredById], references: [id], onDelete: SetNull)
+
+  executions ApiExecution[]
+
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+
+  @@index([collectionId, startedAt])
+  @@index([environmentId])
+  @@index([triggeredById])
+}
+
+// ---------- Module: Database Sentinel checks ----------
+
+model DatabaseCheck {
+  id          String  @id @default(uuid())
+  name        String
+  description String?
+  query       String // read-only, validated on save and on every run
+  expectation String // NO_ROWS, HAS_ROWS, ROW_COUNT_EQUALS, SCALAR_EQUALS
+  expected    String? // compared value for ROW_COUNT_EQUALS and SCALAR_EQUALS
+
+  environmentId String
+  environment   ProjectEnvironment @relation(fields: [environmentId], references: [id], onDelete: Cascade)
+
+  runs DatabaseCheckRun[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([environmentId, name])
+}
+
+model DatabaseCheckRun {
+  id         String  @id @default(uuid())
+  status     String // PASSED, FAILED, ERROR
+  message    String?
+  durationMs Int
+
+  checkId String
+  check   DatabaseCheck @relation(fields: [checkId], references: [id], onDelete: Cascade)
+
+  executedById String?
+  executedBy   User?   @relation(fields: [executedById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+
+  @@index([checkId, createdAt])
+  @@index([executedById])
+}
+
+// ---------- Access: invitations and API tokens ----------
+
+model Invitation {
+  id         String    @id @default(uuid())
+  email      String
+  role       Role
+  tokenHash  String    @unique // the raw token is shown once and never stored
+  expiresAt  DateTime
+  acceptedAt DateTime?
+  revokedAt  DateTime?
+
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  invitedById String?
+  invitedBy   User?   @relation(fields: [invitedById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+
+  @@index([organizationId, createdAt])
+  @@index([email])
+  @@index([invitedById])
+}
+
+// Machine access (CI pipelines). Acts as its owner, capped at `role`.
+model ApiToken {
+  id         String    @id @default(uuid())
+  name       String
+  prefix     String // first characters, for recognition in lists
+  tokenHash  String    @unique
+  role       Role
+  expiresAt  DateTime?
+  lastUsedAt DateTime?
+  revokedAt  DateTime?
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@index([organizationId])
+  @@index([userId])
 }

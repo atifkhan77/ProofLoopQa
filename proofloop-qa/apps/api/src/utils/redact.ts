@@ -16,10 +16,13 @@ type JsonRecord = Record<string, unknown>;
 
 const isRecord = (v: unknown): v is JsonRecord => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-function redactByName(values: unknown): unknown {
+/** True for header / query parameter names that typically carry credentials. */
+export const isSensitiveName = (name: string): boolean => SENSITIVE_NAME.test(name);
+
+export function redactByName(values: unknown): unknown {
   if (!isRecord(values)) return values;
   return Object.fromEntries(
-    Object.entries(values).map(([name, value]) => [name, SENSITIVE_NAME.test(name) ? REDACTED : value]),
+    Object.entries(values).map(([name, value]) => [name, isSensitiveName(name) ? REDACTED : value]),
   );
 }
 

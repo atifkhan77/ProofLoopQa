@@ -1,208 +1,165 @@
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { Response } from 'express';
-import { prisma } from '../db';
+import type { Project } from '@proofloop/prisma';
 import { AuthRequest } from '../middlewares/auth.middleware';
-import { Prisma } from '@proofloop/prisma';
-import { createDefectSchema, listDefectsQuerySchema, updateDefectSchema } from '../validations/defect.validation';
-import { handleError, isUniqueViolation } from '../utils/http-error';
 import {
-  sendSlackCriticalDefectAlert,
-  createJiraIssueForDefect,
-} from '../services/integration.service';
+  commentSchema,
+  createDefectSchema,
+  exportDefectsQuerySchema,
+  listDefectsQuerySchema,
+  pageQuerySchema,
+  similarDefectsSchema,
+  trendsQuerySchema,
+  updateDefectSchema,
+} from '../validations/defect.validation';
+import { prisma } from '../db';
+import { findOwnProject } from '../utils/access';
+import { sendSlackCriticalDefectAlert, createJiraIssueForDefect } from '../services/integration.service';
+import * as comments from '../services/defects/comments.service';
+import * as defects from '../services/defects/defect.service';
+import { notFound, sendDefectError } from '../services/defects/defect-error';
+import { findDefects, personSelect } from '../services/defects/defect-query';
+import { defectCsv } from '../services/defects/export';
+import { getDefectHistory } from '../services/defects/history';
 
-const personSelect = { select: { id: true, firstName: true, lastName: true } } as const;
+type Handler = (req: AuthRequest, res: Response) => Promise<void>;
 
-/** Assignee must be an ACTIVE user of the caller's organization (deactivated users cannot be assigned). */
-const findOrgUser = (userId: string, organizationId: string) =>
-  prisma.user.findFirst({ where: { id: userId, organizationId, deletedAt: null }, select: { id: true } });
-
-const invalid = (res: Response, field: string, message: string) =>
-  res.status(400).json({ error: 'Validation failed', details: { [field]: [message] } });
-
-export const createDefect = async (req: AuthRequest, res: Response): Promise<void> => {
+/** Maps every failure to its response, so that the handlers below hold only the success path. */
+const handler = (run: Handler): Handler => async (req, res) => {
   try {
-    const { projectId } = req.params;
-    const data = createDefectSchema.parse(req.body);
-
-    const project = await prisma.project.findFirst({
-      where: { id: projectId, organizationId: req.user!.organizationId },
-    });
-
-    if (!project) {
-      res.status(404).json({ error: 'Project not found' });
+    await run(req, res);
+  } catch (error) {
+    // An export that fails half-way cannot change its status: abort, so the client sees a failed
+    // download instead of a file that is silently incomplete.
+    if (res.headersSent) {
+      console.error('[defect.controller] response aborted:', error);
+      res.destroy();
       return;
     }
+    sendDefectError(error, res);
+  }
+};
 
-    // Test case must belong to the same PROJECT (cf. DATA-07); assignee to the same organization.
-    if (data.testCaseId) {
-      const tc = await prisma.testCase.findFirst({ where: { id: data.testCaseId, projectId: project.id } });
-      if (!tc) {
-        invalid(res, 'testCaseId', 'Invalid Test Case ID');
-        return;
-      }
-    }
+async function requireProject(req: AuthRequest): Promise<Project> {
+  const project = await findOwnProject(req.params.projectId, req.user!.organizationId);
+  if (!project) throw notFound('Project');
+  return project;
+}
 
-    if (data.assigneeId && !(await findOrgUser(data.assigneeId, req.user!.organizationId))) {
-      invalid(res, 'assigneeId', 'Invalid Assignee ID');
-      return;
-    }
+const sendPage = (res: Response, page: { total: number; items: unknown[] }) => {
+  res.setHeader('X-Total-Count', String(page.total));
+  res.json(page.items);
+};
 
-    if (data.testExecutionId) {
-      const execution = await prisma.testExecution.findFirst({
-        where: { id: data.testExecutionId, testCycle: { projectId: project.id } },
-      });
-      if (!execution) {
-        invalid(res, 'testExecutionId', 'Invalid Test Execution ID');
-        return;
-      }
-    }
+type CreatedDefect = Awaited<ReturnType<typeof defects.createDefect>>;
 
-    const defect = await prisma.defect.create({
-      data: {
-        bugId: data.bugId,
-        title: data.title,
-        description: data.description,
-        stepsToReproduce: data.stepsToReproduce || null,
-        severity: data.severity,
-        status: data.status,
-        projectId: project.id,
-        testCaseId: data.testCaseId || null,
-        testExecutionId: data.testExecutionId || null,
-        jiraTicketId: data.jiraTicketId || null,
-        reporterId: req.user!.id, // always the caller, never taken from the body
-        assigneeId: data.assigneeId || null,
-      },
-      include: { reporter: personSelect, assignee: personSelect },
-    });
-
-    if (defect.severity === 'CRITICAL') {
-      sendSlackCriticalDefectAlert(project.id, {
-        bugId: defect.bugId,
-        title: defect.title,
-        reporterName: `${defect.reporter.firstName} ${defect.reporter.lastName}`,
-        projectName: project.name,
-      }).catch((err) => console.error('[defect.controller] Slack critical defect alert error:', err));
-    }
-
-    createJiraIssueForDefect(project.id, {
-      id: defect.id,
+/** Fire and forget: an unreachable Slack or Jira must not fail or delay the bug report. */
+function notifyIntegrations(project: Project, defect: CreatedDefect): void {
+  if (defect.severity === 'CRITICAL') {
+    sendSlackCriticalDefectAlert(project.id, {
       bugId: defect.bugId,
       title: defect.title,
-      description: defect.description,
-      stepsToReproduce: defect.stepsToReproduce,
-      severity: defect.severity,
-    }).catch((err) => console.error('[defect.controller] Jira sync error:', err));
-
-    res.status(201).json(defect);
-  } catch (error) {
-    if (isUniqueViolation(error)) {
-      res.status(409).json({ error: 'A defect with this Bug ID already exists in this project' });
-      return;
-    }
-    handleError(error, res);
+      reporterName: `${defect.reporter.firstName} ${defect.reporter.lastName}`,
+      projectName: project.name,
+    }).catch((err) => console.error('[defect.controller] Slack critical defect alert error:', err));
   }
-};
 
-export const getProjectDefects = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    const { projectId } = req.params;
+  createJiraIssueForDefect(project.id, {
+    id: defect.id,
+    bugId: defect.bugId,
+    title: defect.title,
+    description: defect.description,
+    stepsToReproduce: defect.stepsToReproduce,
+    severity: defect.severity,
+  }).catch((err) => console.error('[defect.controller] Jira sync error:', err));
+}
 
-    const project = await prisma.project.findFirst({
-      where: { id: projectId, organizationId: req.user!.organizationId },
-    });
+export const createDefect = handler(async (req, res) => {
+  const data = createDefectSchema.parse(req.body);
+  const project = await requireProject(req);
+  const defect = await defects.createDefect(req.user!, project.id, data);
+  notifyIntegrations(project, defect);
+  res.status(201).json(defects.withTransitions(defect));
+});
 
-    if (!project) {
-      res.status(404).json({ error: 'Project not found' });
-      return;
-    }
+export const getProjectDefects = handler(async (req, res) => {
+  const project = await requireProject(req);
+  const query = listDefectsQuerySchema.parse(req.query);
+  const { total, defects: items } = await findDefects(project.id, query);
+  sendPage(res, { total, items: items.map(defects.withTransitions) });
+});
 
-    // Optional paging + search (PERF-03). Without `limit` the full list is returned (backward
-    // compatible); with it, the page is returned and X-Total-Count holds the total match count.
-    const page = listDefectsQuerySchema.parse(req.query);
-    const where: Prisma.DefectWhereInput = { projectId: project.id };
-    if (page.q) {
-      where.OR = [
-        { bugId: { contains: page.q, mode: 'insensitive' } },
-        { title: { contains: page.q, mode: 'insensitive' } },
-      ];
-    }
-    const query = {
-      where,
-      include: { assignee: personSelect, reporter: personSelect },
-      orderBy: [{ createdAt: 'desc' as const }, { id: 'desc' as const }],
-    };
+async function* resume(first: string, rest: AsyncGenerator<string>) {
+  yield first;
+  yield* rest;
+}
 
-    if (page.limit === undefined) {
-      res.json(await prisma.defect.findMany(query));
-      return;
-    }
+export const exportDefects = handler(async (req, res) => {
+  const project = await requireProject(req);
+  const csv = defectCsv(project.id, exportDefectsQuerySchema.parse(req.query));
+  const first = await csv.next(); // a failing query still answers with a proper error status
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="defects.csv"');
+  await pipeline(Readable.from(resume(first.value ?? '', csv)), res);
+});
 
-    const [total, defects] = await Promise.all([
-      prisma.defect.count({ where }),
-      prisma.defect.findMany({ ...query, take: page.limit, skip: page.offset }),
-    ]);
-    res.setHeader('X-Total-Count', String(total));
-    res.json(defects);
-  } catch (error) {
-    handleError(error, res);
-  }
-};
+export const getDefectTrends = handler(async (req, res) => {
+  const project = await requireProject(req);
+  const { weeks } = trendsQuerySchema.parse(req.query);
+  res.json(await defects.getDefectTrends(project.id, weeks));
+});
 
-export const getDefectById = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    const defect = await prisma.defect.findFirst({
-      where: { id: req.params.defectId, project: { organizationId: req.user!.organizationId } },
-      include: {
-        testCase: { select: { id: true, tcId: true, title: true } },
-        assignee: personSelect,
-        reporter: personSelect,
-      },
-    });
+export const getSimilarDefects = handler(async (req, res) => {
+  const project = await requireProject(req);
+  res.json(await defects.findSimilarDefects(project.id, similarDefectsSchema.parse(req.body)));
+});
 
-    if (!defect) {
-      res.status(404).json({ error: 'Defect not found' });
-      return;
-    }
+export const getDefectById = handler(async (req, res) => {
+  const defect = await prisma.defect.findFirst({
+    where: { id: req.params.defectId, project: { organizationId: req.user!.organizationId } },
+    include: {
+      testCase: { select: { id: true, tcId: true, title: true } },
+      assignee: personSelect,
+      reporter: personSelect,
+    },
+  });
+  if (!defect) throw notFound('Defect');
+  res.json(defects.withTransitions(defect));
+});
 
-    res.json(defect);
-  } catch (error) {
-    handleError(error, res);
-  }
-};
+export const updateDefect = handler(async (req, res) => {
+  const data = updateDefectSchema.parse(req.body);
+  res.json(defects.withTransitions(await defects.updateDefect(req.user!, req.params.defectId, data)));
+});
 
-export const updateDefect = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    const data = updateDefectSchema.parse(req.body);
+export const deleteDefect = handler(async (req, res) => {
+  await defects.deleteDefect(req.user!, req.params.defectId);
+  res.status(204).end();
+});
 
-    const defect = await prisma.defect.findFirst({
-      where: { id: req.params.defectId, project: { organizationId: req.user!.organizationId } },
-    });
+export const getHistory = handler(async (req, res) => {
+  const { organizationId } = req.user!;
+  const page = pageQuerySchema.parse(req.query);
+  const defect = await defects.requireDefect(req.params.defectId, organizationId);
+  sendPage(res, await getDefectHistory(defect.id, organizationId, page));
+});
 
-    if (!defect) {
-      res.status(404).json({ error: 'Defect not found' });
-      return;
-    }
+export const getComments = handler(async (req, res) => {
+  sendPage(res, await comments.listComments(req.user!, req.params.defectId, pageQuerySchema.parse(req.query)));
+});
 
-    if (data.assigneeId && !(await findOrgUser(data.assigneeId, req.user!.organizationId))) {
-      invalid(res, 'assigneeId', 'Invalid Assignee ID');
-      return;
-    }
+export const createComment = handler(async (req, res) => {
+  const { body } = commentSchema.parse(req.body);
+  res.status(201).json(await comments.addComment(req.user!, req.params.defectId, body));
+});
 
-    const updated = await prisma.defect.update({
-      where: { id: defect.id },
-      data: {
-        title: data.title,
-        description: data.description,
-        // undefined = unchanged; '' = cleared (null, not an empty string)
-        stepsToReproduce: data.stepsToReproduce === undefined ? undefined : data.stepsToReproduce || null,
-        severity: data.severity,
-        status: data.status,
-        assigneeId: data.assigneeId === undefined ? undefined : data.assigneeId || null,
-      },
-      include: { assignee: personSelect, reporter: personSelect },
-    });
+export const updateComment = handler(async (req, res) => {
+  const { body } = commentSchema.parse(req.body);
+  res.json(await comments.editComment(req.user!, req.params.defectId, req.params.commentId, body));
+});
 
-    res.json(updated);
-  } catch (error) {
-    handleError(error, res);
-  }
-};
+export const deleteComment = handler(async (req, res) => {
+  await comments.deleteComment(req.user!, req.params.defectId, req.params.commentId);
+  res.status(204).end();
+});

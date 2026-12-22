@@ -1,3 +1,4 @@
+import { API_ORIGIN, TARGET_PORT } from './helpers/env';
 import type http from 'node:http';
 import { test, expect, request, type APIRequestContext } from '@playwright/test';
 import { prisma } from '@proofloop/prisma';
@@ -8,7 +9,7 @@ import { TARGET, startTarget } from './helpers/target-server';
  * redaction for VIEWERs, API-30 per-organization execution rate limit.
  */
 
-const API = 'http://localhost:4000/api/';
+const API = `${API_ORIGIN}/api/`;
 const runId = Date.now();
 const ORG_PREFIX = `E2E ApiVars ${runId}`;
 const SECRET = `raw-secret-${runId}`;
@@ -73,7 +74,7 @@ test.afterAll(async () => {
 
 // ---------- Vault CRUD ----------
 
-test('create variables: secret value never returned (create, list, any role); stored raw', async () => {
+test('create variables: secret value never returned (create, list, any role); stored encrypted (API-51)', async () => {
   const secret = await admin.post(`environments/${qaEnvId}/variables`, { data: { key: ' API_TOKEN ', value: SECRET, isSecret: true } });
   expect(secret.status()).toBe(201);
   expect(await secret.json()).toMatchObject({ key: 'API_TOKEN', value: '********', isSecret: true });
@@ -91,7 +92,8 @@ test('create variables: secret value never returned (create, list, any role); st
     ]);
   }
   const stored = await prisma.environmentVariable.findFirstOrThrow({ where: { environmentId: qaEnvId, key: 'API_TOKEN' } });
-  expect(stored.value).toBe(SECRET);
+  expect(stored.value).toMatch(/^enc:v1:/);
+  expect(stored.value).not.toContain(SECRET);
 });
 
 test('variable validation: key format, reserved baseUrl, empty value, non-boolean isSecret, duplicate 409', async () => {
@@ -126,6 +128,8 @@ test('variable RBAC & tenancy: VIEWER 403 on create; other org / unknown env 404
 // ---------- Substitution ----------
 
 test('variables are substituted in endpoint path, headers, query, auth and body strings', async () => {
+  let received: string | undefined;
+  target.once('request', (req: http.IncomingMessage) => (received = req.headers.authorization));
   const { res } = await createAndRun(
     {
       method: 'POST',
@@ -142,7 +146,8 @@ test('variables are substituted in endpoint path, headers, query, auth and body 
   expect(echo.headers['x-user']).toBe('user-42');
   expect(echo.query.id).toBe('42');
   expect(echo.body).toEqual({ nested: ['42', { deep: 'v=42' }], n: 1 });
-  expect(echo.headers.authorization).toBe(`Bearer ${SECRET}`); // secret reached the baseUrl host
+  expect(received).toBe(`Bearer ${SECRET}`); // secret reached the baseUrl host
+  expect(echo.headers.authorization).toBe('Bearer ********'); // and its echo is masked (API-51)
 });
 
 test('secrets are bound to the environment base URL host (no exfiltration to other hosts)', async () => {
@@ -162,7 +167,7 @@ test('secrets are bound to the environment base URL host (no exfiltration to oth
   const foreignHeader = await createAndRun({ endpoint: 'https://example.com/', headers: { 'X-API-Key': '{{API_KEY}}' } }, qaEnvId);
   expect(foreignHeader.res.status()).toBe(400);
   expect((await foreignHeader.res.json()).error).toBe(
-    "Secret variables ({{API_KEY}}) can only be sent to the environment's base URL host (127.0.0.1:4999)",
+    `Secret variables ({{API_KEY}}) can only be sent to the environment's base URL host (127.0.0.1:${TARGET_PORT})`,
   );
 
   // Non-secret variables may go anywhere (SSRF rules still apply).

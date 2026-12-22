@@ -1,47 +1,25 @@
 import { Request, Response } from 'express';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
-import jwt, { SignOptions } from 'jsonwebtoken';
-import { ZodError } from 'zod';
-import { Prisma } from '@proofloop/prisma';
+import { hashToken } from '@proofloop/shared';
 import { prisma } from '../db';
-import { config } from '../config';
-import { registerSchema, loginSchema, forgotPasswordSchema, resetPasswordSchema } from '../validations/auth.validation';
-import { AuthRequest, AuthUser } from '../middlewares/auth.middleware';
+import {
+  changePasswordSchema,
+  forgotPasswordSchema,
+  loginSchema,
+  registerSchema,
+  resetPasswordSchema,
+} from '../validations/auth.validation';
+import { AuthRequest } from '../middlewares/auth.middleware';
+import { BCRYPT_ROUNDS, changePassword, publicUserSelect, resetPasswordWithToken, signOutEverywhere } from '../services/access/account.service';
+import { respondWithError } from '../services/access/reject';
+import { signSession } from '../services/access/session';
+import { recordAudit } from '../services/audit.service';
+import { handleError, isUniqueViolation } from '../utils/http-error';
 import { hashPassword, verifyPassword } from '../utils/password';
 
-const BCRYPT_ROUNDS = 12;
 // Compared against when the email is unknown, so login timing does not reveal which emails exist.
 const DUMMY_HASH = bcrypt.hashSync('proofloop-dummy-password', BCRYPT_ROUNDS);
-
-const publicUserSelect = {
-  id: true,
-  email: true,
-  firstName: true,
-  lastName: true,
-  role: true,
-  organizationId: true,
-} as const;
-
-function signToken(user: AuthUser): string {
-  return jwt.sign(
-    { id: user.id, role: user.role, organizationId: user.organizationId },
-    config.jwtSecret,
-    { algorithm: 'HS256', expiresIn: config.sessionExpiration as SignOptions['expiresIn'] },
-  );
-}
-
-/** Reset tokens are stored as SHA-256 hex (64 chars); the raw token only goes into the link. */
-const hashResetToken = (token: string): string => crypto.createHash('sha256').update(token).digest('hex');
-
-function handleError(error: unknown, res: Response): void {
-  if (error instanceof ZodError) {
-    res.status(400).json({ error: 'Validation failed', details: error.flatten().fieldErrors });
-    return;
-  }
-  console.error(error);
-  res.status(500).json({ error: 'Internal server error' });
-}
 
 export const register = async (req: Request, res: Response): Promise<void> => {
   try {
@@ -51,7 +29,7 @@ export const register = async (req: Request, res: Response): Promise<void> => {
     // Create the organization and its first user (ADMIN) atomically.
     const user = await prisma.$transaction(async (tx) => {
       const org = await tx.organization.create({ data: { name: data.organizationName } });
-      return tx.user.create({
+      const admin = await tx.user.create({
         data: {
           email: data.email,
           passwordHash,
@@ -62,12 +40,18 @@ export const register = async (req: Request, res: Response): Promise<void> => {
         },
         select: publicUserSelect,
       });
+      await recordAudit(
+        admin,
+        { action: 'organization.created', entityType: 'Organization', entityId: org.id, details: { name: org.name } },
+        tx,
+      );
+      return admin;
     });
 
-    res.status(201).json({ user, token: signToken(user) });
+    res.status(201).json({ user, token: signSession(user) });
   } catch (error) {
     // Unique constraint on email; also covers concurrent registrations racing past any pre-check.
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+    if (isUniqueViolation(error)) {
       res.status(409).json({ error: 'Email already in use' });
       return;
     }
@@ -97,7 +81,7 @@ export const login = async (req: Request, res: Response): Promise<void> => {
     const publicUser = Object.fromEntries(
       Object.keys(publicUserSelect).map((key) => [key, user[key as keyof typeof publicUserSelect]]),
     );
-    res.json({ user: publicUser, token: signToken(user) });
+    res.json({ user: publicUser, token: signSession(user) });
   } catch (error) {
     handleError(error, res);
   }
@@ -140,7 +124,7 @@ export const forgotPassword = async (req: Request, res: Response): Promise<void>
     // Only the SHA-256 of the token is stored: a database read alone cannot reset a password.
     await prisma.user.update({
       where: { id: user.id },
-      data: { resetToken: hashResetToken(resetToken), resetTokenExpiry },
+      data: { resetToken: hashToken(resetToken), resetTokenExpiry },
     });
 
     // In Production: Send this link via Email (e.g., Nodemailer/SendGrid)
@@ -159,32 +143,29 @@ export const forgotPassword = async (req: Request, res: Response): Promise<void>
 export const resetPassword = async (req: Request, res: Response): Promise<void> => {
   try {
     const { token, newPassword } = resetPasswordSchema.parse(req.body);
-
-    const user = await prisma.user.findUnique({
-      where: { resetToken: hashResetToken(token) },
-    });
-
-    // Verify token exists, matches, and hasn't expired
-    if (!user || !user.resetTokenExpiry || user.resetTokenExpiry < new Date()) {
-      res.status(400).json({ error: 'Invalid or expired password reset token' });
-      return;
-    }
-
-    const hashedPassword = await hashPassword(newPassword, BCRYPT_ROUNDS);
-
-    // Update password and invalidate the token
-    await prisma.user.update({
-      where: { id: user.id },
-      data: {
-        passwordHash: hashedPassword,
-        passwordChangedAt: new Date(), // revokes every token issued before the reset (SEC-14)
-        resetToken: null,
-        resetTokenExpiry: null,
-      },
-    });
-
+    await resetPasswordWithToken(token, newPassword);
     res.status(200).json({ message: 'Password has been successfully reset' });
   } catch (error) {
-    handleError(error, res);
+    respondWithError(error, res);
+  }
+};
+
+/** Signs out all other sessions; the response carries a new session for this one. */
+export const changeOwnPassword = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const { currentPassword, newPassword } = changePasswordSchema.parse(req.body);
+    const user = await changePassword(req.user!.id, currentPassword, newPassword);
+    res.json({ user, token: signSession(user) });
+  } catch (error) {
+    respondWithError(error, res);
+  }
+};
+
+export const logoutEverywhere = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    await signOutEverywhere(req.user!.id);
+    res.status(204).send();
+  } catch (error) {
+    respondWithError(error, res);
   }
 };

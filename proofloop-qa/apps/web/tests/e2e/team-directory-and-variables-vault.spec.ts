@@ -1,3 +1,4 @@
+import { API_ORIGIN } from './helpers/env';
 import { test, expect } from '@playwright/test';
 import bcrypt from 'bcryptjs';
 import { prisma } from '@proofloop/prisma';
@@ -13,9 +14,6 @@ test.describe.configure({ mode: 'serial' });
 
 let orgId: string;
 let projectId: string;
-let adminId: string;
-let leadId: string;
-let envId: string;
 
 test.beforeAll(async () => {
   const hash = await bcrypt.hash(PASSWORD, 10);
@@ -25,7 +23,7 @@ test.beforeAll(async () => {
   });
   orgId = org.id;
 
-  const admin = await prisma.user.create({
+  await prisma.user.create({
     data: {
       email: ADMIN_EMAIL,
       passwordHash: hash,
@@ -35,9 +33,8 @@ test.beforeAll(async () => {
       organizationId: orgId,
     },
   });
-  adminId = admin.id;
 
-  const lead = await prisma.user.create({
+  await prisma.user.create({
     data: {
       email: LEAD_EMAIL,
       passwordHash: hash,
@@ -47,7 +44,6 @@ test.beforeAll(async () => {
       organizationId: orgId,
     },
   });
-  leadId = lead.id;
 
   const proj = await prisma.project.create({
     data: {
@@ -57,14 +53,13 @@ test.beforeAll(async () => {
   });
   projectId = proj.id;
 
-  const env = await prisma.projectEnvironment.create({
+  await prisma.projectEnvironment.create({
     data: {
       name: 'STAGING',
       baseUrl: 'https://staging.example.com',
       projectId,
     },
   });
-  envId = env.id;
 });
 
 test.afterAll(async () => {
@@ -76,21 +71,21 @@ test.afterAll(async () => {
 test.describe('Task 1C: Team Directory in Defects', () => {
   test('API: GET /projects/:projectId/members returns active team members', async ({ request }) => {
     // Log in as lead
-    const loginRes = await request.post('http://localhost:4000/api/auth/login', {
+    const loginRes = await request.post(`${API_ORIGIN}/api/auth/login`, {
       data: { email: LEAD_EMAIL, password: PASSWORD },
     });
     expect(loginRes.status()).toBe(200);
     const { token } = await loginRes.json();
 
-    const membersRes = await request.get(`http://localhost:4000/api/projects/${projectId}/members`, {
+    const membersRes = await request.get(`${API_ORIGIN}/api/projects/${projectId}/members`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     expect(membersRes.status()).toBe(200);
     const members = await membersRes.json();
     expect(members.length).toBeGreaterThanOrEqual(2);
 
-    const alice = members.find((m: any) => m.email === ADMIN_EMAIL);
-    const bob = members.find((m: any) => m.email === LEAD_EMAIL);
+    const alice = members.find((m: { email: string }) => m.email === ADMIN_EMAIL);
+    const bob = members.find((m: { email: string }) => m.email === LEAD_EMAIL);
     expect(alice).toBeDefined();
     expect(bob).toBeDefined();
     expect(alice.role).toBe('ADMIN');
@@ -99,7 +94,7 @@ test.describe('Task 1C: Team Directory in Defects', () => {
 
   test('UI: ManageDefectModal renders Team Directory dropdown and assigns user', async ({ page, request }) => {
     // Obtain admin token
-    const loginRes = await request.post('http://localhost:4000/api/auth/login', {
+    const loginRes = await request.post(`${API_ORIGIN}/api/auth/login`, {
       data: { email: ADMIN_EMAIL, password: PASSWORD },
     });
     const { token } = await loginRes.json();
@@ -132,13 +127,13 @@ test.describe('Task 1C: Team Directory in Defects', () => {
     // Verify defect appears in table with assignee Bob Lead
     await expect(page.getByText('BUG-101')).toBeVisible();
     await expect(page.getByText('Payment webhook signature mismatch')).toBeVisible();
-    await expect(page.getByText('Bob Lead')).toBeVisible();
+    await expect(page.getByRole('cell', { name: 'Bob Lead', exact: true })).toBeVisible();
   });
 });
 
 test.describe('Task 1D: Variables Vault in ManageEnvironmentsModal', () => {
   test('UI: Expanding environment opens Variables Vault, creates secret variable, displays masked value', async ({ page, request }) => {
-    const loginRes = await request.post('http://localhost:4000/api/auth/login', {
+    const loginRes = await request.post(`${API_ORIGIN}/api/auth/login`, {
       data: { email: ADMIN_EMAIL, password: PASSWORD },
     });
     const { token } = await loginRes.json();

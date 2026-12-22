@@ -1,9 +1,26 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useParams, Link } from 'react-router';
-import { ArrowLeft, Loader2, AlertCircle, FileX, CheckCircle2, XCircle } from 'lucide-react';
-import { getTraceabilityMatrix, type TraceabilityRow } from '@/lib/api/traceability';
+import { ArrowLeft, Loader2, AlertCircle, Download, FileX, CheckCircle2, XCircle } from 'lucide-react';
+import CoverageGapsPanel from '@/components/requirements/CoverageGapsPanel';
+import { ErrorAlert } from '@/components/requirements/ModalShell';
+import { ResultLabel } from '@/components/requirements/ResultLabel';
+import { Button } from '@/components/ui/button';
+import { exportTraceabilityCsv, getTraceabilityMatrix, type TraceabilityRow } from '@/lib/api/traceability';
 import { getProject } from '@/lib/api/projects';
 import { getApiErrorMessage } from '@/lib/api-error';
+
+const VIEWS = [
+  { id: 'matrix', label: 'Matrix' },
+  { id: 'gaps', label: 'Coverage Gaps' },
+] as const;
+type View = (typeof VIEWS)[number]['id'];
+
+/** Rows per module, in the order of the API. A Map, because a module may be named like an object property ("constructor"). */
+function groupByModule(matrix: TraceabilityRow[]): [string, TraceabilityRow[]][] {
+  const groups = new Map<string, TraceabilityRow[]>();
+  for (const row of matrix) groups.set(row.module.name, [...(groups.get(row.module.name) ?? []), row]);
+  return [...groups];
+}
 
 export default function TraceabilityMatrixPage() {
   const { projectId } = useParams<{ projectId: string }>();
@@ -11,6 +28,7 @@ export default function TraceabilityMatrixPage() {
   const [projectName, setProjectName] = useState<string>('');
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [view, setView] = useState<View>('matrix');
 
   useEffect(() => {
     const fetchData = async () => {
@@ -32,13 +50,7 @@ export default function TraceabilityMatrixPage() {
     fetchData();
   }, [projectId]);
 
-  // Group by module for cleaner table rendering
-  const groupedMatrix = matrix.reduce((acc, row) => {
-    const moduleName = row.module.name;
-    if (!acc[moduleName]) acc[moduleName] = [];
-    acc[moduleName].push(row);
-    return acc;
-  }, {} as Record<string, TraceabilityRow[]>);
+  const groupedMatrix = useMemo(() => groupByModule(matrix), [matrix]);
 
   if (isLoading) return (
     <div className="flex h-96 items-center justify-center" role="status">
@@ -91,7 +103,20 @@ export default function TraceabilityMatrixPage() {
         </dl>
       </div>
 
-      {matrix.length === 0 ? (
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div role="group" aria-label="View" className="flex gap-2">
+          {VIEWS.map(({ id, label }) => (
+            <Button key={id} variant={view === id ? 'default' : 'outline'} size="sm" aria-pressed={view === id} onClick={() => setView(id)}>
+              {label}
+            </Button>
+          ))}
+        </div>
+        {projectId && <ExportButton projectId={projectId} projectName={projectName} />}
+      </div>
+
+      {view === 'gaps' && projectId ? (
+        <CoverageGapsPanel projectId={projectId} />
+      ) : matrix.length === 0 ? (
         <div className="flex h-64 flex-col items-center justify-center rounded-xl border border-dashed border-border bg-sidebar/50">
           <FileX className="h-10 w-10 text-sidebar-foreground mb-4 opacity-50" />
           <h3 className="text-lg font-medium text-foreground">No requirements found</h3>
@@ -110,7 +135,7 @@ export default function TraceabilityMatrixPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-border bg-sidebar">
-              {Object.entries(groupedMatrix).map(([moduleName, reqs]) => (
+              {groupedMatrix.map(([moduleName, reqs]) => (
                 <React.Fragment key={moduleName}>
                   <tr className="bg-sidebar-accent/50 border-t border-border">
                     <td colSpan={5} className="px-4 py-2 text-xs font-bold text-foreground uppercase tracking-wider">
@@ -162,11 +187,14 @@ export default function TraceabilityMatrixPage() {
                         {req.testCases.length > 0 ? (
                           <ul className="space-y-1">
                             {req.testCases.map((tc) => (
-                              <li key={tc.id} className="text-xs text-sidebar-foreground truncate">
-                                <Link to={`/test-cases/${tc.id}`} className="font-semibold text-primary hover:underline mr-1">
-                                  {tc.tcId}
-                                </Link>
-                                <span title={tc.title}>- {tc.title}</span>
+                              <li key={tc.id} className="flex items-center gap-2 text-xs text-sidebar-foreground">
+                                <span className="min-w-0 truncate">
+                                  <Link to={`/test-cases/${tc.id}`} className="font-semibold text-primary hover:underline mr-1">
+                                    {tc.tcId}
+                                  </Link>
+                                  <span title={tc.title}>- {tc.title}</span>
+                                </span>
+                                <ResultLabel result={req.latestResults.find((result) => result.testCaseId === tc.id)} />
                               </li>
                             ))}
                           </ul>
@@ -198,6 +226,39 @@ export default function TraceabilityMatrixPage() {
           </table>
         </div>
       )}
+    </div>
+  );
+}
+
+function ExportButton({ projectId, projectName }: { projectId: string; projectName: string }) {
+  const [isExporting, setIsExporting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const download = async () => {
+    setIsExporting(true);
+    setError(null);
+    try {
+      const url = URL.createObjectURL(await exportTraceabilityCsv(projectId));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `traceability-${projectName.replace(/[^\w-]+/g, '-').toLowerCase()}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      // An error body arrives as a Blob here, so its message cannot be read synchronously.
+      console.error('Traceability export failed', err);
+      setError('Failed to export the matrix');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  return (
+    <div className="flex items-center gap-3">
+      {error && <ErrorAlert message={error} />}
+      <Button variant="outline" size="sm" onClick={() => void download()} disabled={isExporting}>
+        {isExporting ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Download aria-hidden="true" />} Export CSV
+      </Button>
     </div>
   );
 }

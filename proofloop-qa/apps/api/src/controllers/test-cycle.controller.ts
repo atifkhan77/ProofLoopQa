@@ -1,433 +1,82 @@
-import { Response } from 'express';
-import { prisma } from '../db';
-import { AuthRequest } from '../middlewares/auth.middleware';
+import type { AuthRequest } from '../middlewares/auth.middleware';
+import * as cycles from '../services/test-cycles/cycle.service';
+import { handle, notFound } from '../services/test-cycles/errors';
+import * as executions from '../services/test-cycles/execution.service';
+import { findOwnProject } from '../utils/access';
 import {
-  createTestCycleSchema,
-  updateTestCycleSchema,
-  recordExecutionSchema,
   addTestCasesToCycleSchema,
+  bulkRecordSchema,
+  copyTestCycleSchema,
+  createTestCycleSchema,
+  listTestCyclesQuerySchema,
+  recordExecutionSchema,
+  updateTestCycleSchema,
 } from '../validations/test-cycle.validation';
-import { handleError, isUniqueViolation } from '../utils/http-error';
 
-const userSelect = { select: { id: true, firstName: true, lastName: true } } as const;
+/** Project in the caller's organization; other tenants' projects answer 404. */
+async function ownProjectId(req: AuthRequest): Promise<string> {
+  const project = await findOwnProject(req.params.projectId, req.user!.organizationId);
+  if (!project) throw notFound('Project');
+  return project.id;
+}
 
-export const getProjectTestCycles = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    const { projectId } = req.params;
+/** Newest first. With `limit`, X-Total-Count holds the number of matching cycles. */
+export const getProjectTestCycles = handle(async (req, res) => {
+  const projectId = await ownProjectId(req);
+  const { cycles: rows, total } = await cycles.listCycles(projectId, listTestCyclesQuerySchema.parse(req.query));
+  if (total !== null) res.setHeader('X-Total-Count', String(total));
+  res.json(rows);
+});
 
-    const project = await prisma.project.findFirst({
-      where: { id: projectId, organizationId: req.user!.organizationId },
-    });
+export const getTestCycleSummary = handle(async (req, res) => {
+  res.json(await cycles.summarizeCycles(await ownProjectId(req)));
+});
 
-    if (!project) {
-      res.status(404).json({ error: 'Project not found' });
-      return;
-    }
+export const createTestCycle = handle(async (req, res) => {
+  const data = createTestCycleSchema.parse(req.body);
+  res.status(201).json(await cycles.createCycle(req.user!, await ownProjectId(req), data));
+});
 
-    const cycles = await prisma.testCycle.findMany({
-      where: { projectId: project.id },
-      include: {
-        environment: { select: { id: true, name: true } },
-        executions: {
-          select: {
-            id: true,
-            status: true,
-          },
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+export const getTestCycleById = handle(async (req, res) => {
+  res.json(await cycles.getCycle(req.user!, req.params.id));
+});
 
-    const formatted = cycles.map((cycle) => {
-      const executions = cycle.executions;
-      const totalCount = executions.length;
-      const passedCount = executions.filter((e) => e.status === 'PASSED').length;
-      const failedCount = executions.filter((e) => e.status === 'FAILED').length;
-      const skippedCount = executions.filter((e) => e.status === 'SKIPPED').length;
-      const pendingCount = executions.filter((e) => e.status === 'PENDING').length;
-      const blockedCount = executions.filter((e) => e.status === 'BLOCKED').length;
-      const passRate = totalCount > 0 ? Math.round((passedCount / totalCount) * 100) : 0;
+export const updateTestCycle = handle(async (req, res) => {
+  res.json(await cycles.updateCycle(req.user!, req.params.id, updateTestCycleSchema.parse(req.body)));
+});
 
-      return {
-        id: cycle.id,
-        cycleId: cycle.cycleId,
-        name: cycle.name,
-        description: cycle.description,
-        status: cycle.status,
-        environment: cycle.environment,
-        createdAt: cycle.createdAt,
-        updatedAt: cycle.updatedAt,
-        stats: {
-          totalCount,
-          passedCount,
-          failedCount,
-          skippedCount,
-          pendingCount,
-          blockedCount,
-          passRate,
-        },
-      };
-    });
+export const deleteTestCycle = handle(async (req, res) => {
+  await cycles.deleteCycle(req.user!, req.params.id);
+  res.status(204).send();
+});
 
-    res.json(formatted);
-  } catch (error) {
-    handleError(error, res);
-  }
-};
+export const cloneTestCycle = handle(async (req, res) => {
+  const { name } = copyTestCycleSchema.parse(req.body ?? {});
+  res.status(201).json(await cycles.copyCycle(req.user!, req.params.id, 'ALL', name));
+});
 
-export const createTestCycle = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    const { projectId } = req.params;
-    const data = createTestCycleSchema.parse(req.body);
+export const rerunFailedTests = handle(async (req, res) => {
+  const { name } = copyTestCycleSchema.parse(req.body ?? {});
+  res.status(201).json(await cycles.copyCycle(req.user!, req.params.id, 'FAILED', name));
+});
 
-    const project = await prisma.project.findFirst({
-      where: { id: projectId, organizationId: req.user!.organizationId },
-    });
+export const addTestCasesToCycle = handle(async (req, res) => {
+  const { testCaseIds } = addTestCasesToCycleSchema.parse(req.body);
+  res.json(await executions.addTestCases(req.user!, req.params.id, testCaseIds));
+});
 
-    if (!project) {
-      res.status(404).json({ error: 'Project not found' });
-      return;
-    }
+export const removeTestCaseFromCycle = handle(async (req, res) => {
+  await executions.removeTestCase(req.user!, req.params.id, req.params.testCaseId);
+  res.status(204).send();
+});
 
-    if (data.environmentId) {
-      const env = await prisma.projectEnvironment.findFirst({
-        where: { id: data.environmentId, projectId: project.id },
-      });
-      if (!env) {
-        res.status(400).json({ error: 'Validation failed', details: { environmentId: ['Invalid environment'] } });
-        return;
-      }
-    }
+export const recordBulkResults = handle(async (req, res) => {
+  const { updated } = await executions.recordAll(req.user!, req.params.id, bulkRecordSchema.parse(req.body));
+  res.json({ updatedCount: updated.length });
+});
 
-    // Verify all test cases belong to this project
-    const validTestCases = await prisma.testCase.findMany({
-      where: {
-        id: { in: data.testCaseIds },
-        projectId: project.id,
-      },
-      select: { id: true },
-    });
-
-    if (validTestCases.length !== data.testCaseIds.length) {
-      res.status(400).json({
-        error: 'Validation failed',
-        details: { testCaseIds: ['One or more test cases do not belong to this project'] },
-      });
-      return;
-    }
-
-    // Retry loop for sequential cycleId (CYC-001, CYC-002, ...)
-    let attempts = 0;
-    const maxAttempts = 5;
-    while (attempts < maxAttempts) {
-      attempts++;
-      try {
-        const count = await prisma.testCycle.count({ where: { projectId: project.id } });
-        const cycleId = `CYC-${String(count + attempts).padStart(3, '0')}`;
-
-        const created = await prisma.$transaction(async (tx) => {
-          const cycle = await tx.testCycle.create({
-            data: {
-              cycleId,
-              name: data.name,
-              description: data.description || null,
-              environmentId: data.environmentId || null,
-              projectId: project.id,
-              status: 'PLANNED',
-            },
-            include: {
-              environment: { select: { id: true, name: true } },
-            },
-          });
-
-          await tx.testExecution.createMany({
-            data: data.testCaseIds.map((tcId) => ({
-              testCycleId: cycle.id,
-              testCaseId: tcId,
-              status: 'PENDING',
-            })),
-          });
-
-          return {
-            ...cycle,
-            stats: {
-              totalCount: data.testCaseIds.length,
-              passedCount: 0,
-              failedCount: 0,
-              skippedCount: 0,
-              pendingCount: data.testCaseIds.length,
-              blockedCount: 0,
-              passRate: 0,
-            },
-          };
-        });
-
-        res.status(201).json(created);
-        return;
-      } catch (err) {
-        if (isUniqueViolation(err) && attempts < maxAttempts) {
-          continue;
-        }
-        throw err;
-      }
-    }
-
-    res.status(500).json({ error: 'Failed to allocate unique cycle ID' });
-  } catch (error) {
-    handleError(error, res);
-  }
-};
-
-export const getTestCycleById = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    const { id } = req.params;
-
-    const cycle = await prisma.testCycle.findFirst({
-      where: {
-        id,
-        project: { organizationId: req.user!.organizationId },
-      },
-      include: {
-        project: { select: { id: true, name: true } },
-        environment: { select: { id: true, name: true, baseUrl: true } },
-        executions: {
-          include: {
-            executedBy: userSelect,
-            testCase: {
-              select: {
-                id: true,
-                tcId: true,
-                title: true,
-                description: true,
-                priority: true,
-                testType: true,
-                preconditions: true,
-                testData: true,
-                steps: {
-                  orderBy: { stepNumber: 'asc' },
-                  select: { id: true, stepNumber: true, action: true, expectedResult: true },
-                },
-              },
-            },
-            defects: {
-              select: {
-                id: true,
-                bugId: true,
-                title: true,
-                severity: true,
-                status: true,
-                jiraTicketId: true,
-              },
-            },
-          },
-          orderBy: { testCase: { tcId: 'asc' } },
-        },
-      },
-    });
-
-    if (!cycle) {
-      res.status(404).json({ error: 'Test cycle not found' });
-      return;
-    }
-
-    const totalCount = cycle.executions.length;
-    const passedCount = cycle.executions.filter((e) => e.status === 'PASSED').length;
-    const failedCount = cycle.executions.filter((e) => e.status === 'FAILED').length;
-    const skippedCount = cycle.executions.filter((e) => e.status === 'SKIPPED').length;
-    const pendingCount = cycle.executions.filter((e) => e.status === 'PENDING').length;
-    const blockedCount = cycle.executions.filter((e) => e.status === 'BLOCKED').length;
-    const passRate = totalCount > 0 ? Math.round((passedCount / totalCount) * 100) : 0;
-
-    res.json({
-      ...cycle,
-      stats: {
-        totalCount,
-        passedCount,
-        failedCount,
-        skippedCount,
-        pendingCount,
-        blockedCount,
-        passRate,
-      },
-    });
-  } catch (error) {
-    handleError(error, res);
-  }
-};
-
-export const updateTestCycle = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    const { id } = req.params;
-    const data = updateTestCycleSchema.parse(req.body);
-
-    const cycle = await prisma.testCycle.findFirst({
-      where: { id, project: { organizationId: req.user!.organizationId } },
-    });
-
-    if (!cycle) {
-      res.status(404).json({ error: 'Test cycle not found' });
-      return;
-    }
-
-    if (data.environmentId && data.environmentId !== '') {
-      const env = await prisma.projectEnvironment.findFirst({
-        where: { id: data.environmentId, projectId: cycle.projectId },
-      });
-      if (!env) {
-        res.status(400).json({ error: 'Validation failed', details: { environmentId: ['Invalid environment'] } });
-        return;
-      }
-    }
-
-    const updated = await prisma.testCycle.update({
-      where: { id: cycle.id },
-      data: {
-        name: data.name,
-        description: data.description === '' ? null : data.description,
-        status: data.status,
-        environmentId: data.environmentId === '' ? null : data.environmentId,
-      },
-      include: {
-        environment: { select: { id: true, name: true } },
-      },
-    });
-
-    res.json(updated);
-  } catch (error) {
-    handleError(error, res);
-  }
-};
-
-export const deleteTestCycle = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    const { id } = req.params;
-
-    const cycle = await prisma.testCycle.findFirst({
-      where: { id, project: { organizationId: req.user!.organizationId } },
-    });
-
-    if (!cycle) {
-      res.status(404).json({ error: 'Test cycle not found' });
-      return;
-    }
-
-    await prisma.testCycle.delete({ where: { id: cycle.id } });
-    res.status(204).send();
-  } catch (error) {
-    handleError(error, res);
-  }
-};
-
-export const addTestCasesToCycle = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    const { id } = req.params;
-    const data = addTestCasesToCycleSchema.parse(req.body);
-
-    const cycle = await prisma.testCycle.findFirst({
-      where: { id, project: { organizationId: req.user!.organizationId } },
-    });
-
-    if (!cycle) {
-      res.status(404).json({ error: 'Test cycle not found' });
-      return;
-    }
-
-    const validTestCases = await prisma.testCase.findMany({
-      where: {
-        id: { in: data.testCaseIds },
-        projectId: cycle.projectId,
-      },
-      select: { id: true },
-    });
-
-    // Check existing executions
-    const existingExecutions = await prisma.testExecution.findMany({
-      where: { testCycleId: cycle.id },
-      select: { testCaseId: true },
-    });
-    const existingTcSet = new Set(existingExecutions.map((e) => e.testCaseId));
-
-    const newTestCases = validTestCases.filter((tc) => !existingTcSet.has(tc.id));
-
-    if (newTestCases.length > 0) {
-      await prisma.testExecution.createMany({
-        data: newTestCases.map((tc) => ({
-          testCycleId: cycle.id,
-          testCaseId: tc.id,
-          status: 'PENDING',
-        })),
-      });
-    }
-
-    res.status(200).json({ addedCount: newTestCases.length });
-  } catch (error) {
-    handleError(error, res);
-  }
-};
-
-export const recordExecution = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    const { executionId } = req.params;
-    const data = recordExecutionSchema.parse(req.body);
-
-    const execution = await prisma.testExecution.findFirst({
-      where: {
-        id: executionId,
-        testCycle: { project: { organizationId: req.user!.organizationId } },
-      },
-      include: {
-        testCycle: true,
-        testCase: { select: { id: true, tcId: true, title: true } },
-      },
-    });
-
-    if (!execution) {
-      res.status(404).json({ error: 'Test execution not found' });
-      return;
-    }
-
-    const updated = await prisma.$transaction(async (tx) => {
-      const updatedExec = await tx.testExecution.update({
-        where: { id: execution.id },
-        data: {
-          status: data.status,
-          notes: data.notes === '' ? null : data.notes,
-          executedById: req.user!.id,
-          executedAt: new Date(),
-        },
-        include: {
-          executedBy: userSelect,
-          testCase: {
-            select: {
-              id: true,
-              tcId: true,
-              title: true,
-              priority: true,
-              testType: true,
-            },
-          },
-          defects: {
-            select: { id: true, bugId: true, title: true, status: true, severity: true },
-          },
-        },
-      });
-
-      // Advance cycle status to IN_PROGRESS if currently PLANNED
-      if (execution.testCycle.status === 'PLANNED') {
-        await tx.testCycle.update({
-          where: { id: execution.testCycleId },
-          data: { status: 'IN_PROGRESS' },
-        });
-      }
-
-      return updatedExec;
-    });
-
-    res.json({
-      ...updated,
-      suggestDefect: data.status === 'FAILED',
-    });
-  } catch (error) {
-    handleError(error, res);
-  }
-};
+export const recordExecution = handle(async (req, res) => {
+  const data = recordExecutionSchema.parse(req.body);
+  const updated = await executions.recordResult(req.user!, req.params.executionId, data);
+  res.json({ ...updated, suggestDefect: data.status === 'FAILED' });
+});

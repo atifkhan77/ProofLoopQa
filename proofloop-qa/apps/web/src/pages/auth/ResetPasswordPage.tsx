@@ -5,14 +5,12 @@ import { z } from 'zod';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { AlertCircle, CheckCircle2, Loader2, ArrowLeft, KeyRound } from 'lucide-react';
 import { submitPasswordReset } from '@/lib/api/auth';
+import { newPasswordSchema } from '@/lib/password-policy';
 import { getApiErrorMessage } from '@/lib/api-error';
 
 const resetPasswordFormSchema = z
   .object({
-    newPassword: z
-      .string()
-      .min(8, 'Password must be at least 8 characters')
-      .max(72, 'Password must be at most 72 characters'),
+    newPassword: newPasswordSchema,
     confirmPassword: z.string().min(1, 'Please confirm your password'),
   })
   .refine((data) => data.newPassword === data.confirmPassword, {

@@ -10,6 +10,7 @@ import {
 } from '@/lib/api/automation';
 import { getProjectTestCases, type TestCase } from '@/lib/api/test-cases';
 import { getApiErrorMessage } from '@/lib/api-error';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 
 interface ScriptsModalProps {
   projectId: string;
@@ -19,6 +20,13 @@ interface ScriptsModalProps {
   onClose: () => void;
   /** Script count changed (generate/delete), for the card badge. */
   onCountChange?: (automationProjectId: string, count: number) => void;
+}
+
+interface Confirmation {
+  title: string;
+  description: string;
+  confirmLabel: string;
+  action: () => Promise<void>;
 }
 
 const STATUS_BADGE: Record<GeneratedScript['status'], string> = {
@@ -44,7 +52,10 @@ export default function ScriptsModal({ projectId, target, canEdit, onClose, onCo
   const [draftCode, setDraftCode] = useState('');
   const [draftName, setDraftName] = useState('');
   const [testCaseId, setTestCaseId] = useState('');
-  const [busy, setBusy] = useState<null | 'generate' | 'save' | 'approve' | 'delete'>(null);
+  const [busy, setBusy] = useState<null | 'generate' | 'save' | 'approve'>(null);
+
+  /** Destructive step waiting for confirmation. */
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
 
   const selected = scripts.find((s) => s.id === selectedId) ?? null;
   const isDirty = !!selected && (draftCode !== selected.code || draftName !== selected.fileName);
@@ -70,10 +81,10 @@ export default function ScriptsModal({ projectId, target, canEdit, onClose, onCo
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target?.id, projectId]);
 
-  // Close on Escape (unless an edit is unsaved).
+  // Close on Escape. An open confirmation dialog handles the key itself and marks it as handled.
   useEffect(() => {
     if (!target) return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && !e.defaultPrevented && !confirmation && close();
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   });
@@ -88,13 +99,27 @@ export default function ScriptsModal({ projectId, target, canEdit, onClose, onCo
     setDraftName(script?.fileName ?? '');
   }
 
-  function close() {
-    if (isDirty && !window.confirm('Discard unsaved changes to this script?')) return;
-    setScripts([]);
-    select(null);
-    setTestCaseId('');
-    onClose();
+  /** Runs `action` at once, or after confirmation when the editor has unsaved changes. */
+  function leaveEditor(action: () => void) {
+    if (!isDirty) {
+      action();
+      return;
+    }
+    setConfirmation({
+      title: 'Discard unsaved changes?',
+      description: `Your edits to ${selected?.fileName} have not been saved.`,
+      confirmLabel: 'Discard',
+      action: async () => action(),
+    });
   }
+
+  const close = () =>
+    leaveEditor(() => {
+      setScripts([]);
+      select(null);
+      setTestCaseId('');
+      onClose();
+    });
 
   const replace = (updated: GeneratedScript) => {
     // One request at a time (busy), so `scripts` is current here.
@@ -122,7 +147,6 @@ export default function ScriptsModal({ projectId, target, canEdit, onClose, onCo
 
   const onGenerate = (id: string) =>
     run('generate', async () => {
-      if (isDirty && !window.confirm('Discard unsaved changes to the current script?')) return;
       const script = await generateScript(target.id, id);
       replace(script);
       setNotice(
@@ -136,8 +160,8 @@ export default function ScriptsModal({ projectId, target, canEdit, onClose, onCo
   const onSave = () =>
     selected &&
     run('save', async () => {
-      replace(await updateScript(selected.id, { code: draftCode, fileName: draftName.trim() }));
-      setNotice(selected.status === 'APPROVED' && draftCode !== selected.code ? 'Saved. Code changed, so the script is back in DRAFT.' : 'Saved.');
+      replace(await updateScript(selected.id, { code: draftCode, fileName: draftName.trim(), updatedAt: selected.updatedAt }));
+      setNotice(selected.status === 'APPROVED' ? 'Saved. An edited script needs a new approval, so it is back in DRAFT.' : 'Saved.');
     });
 
   const onToggleApprove = () =>
@@ -145,20 +169,24 @@ export default function ScriptsModal({ projectId, target, canEdit, onClose, onCo
     run('approve', async () => {
       const status: GeneratedScript['status'] = selected.status === 'APPROVED' ? 'DRAFT' : 'APPROVED';
       // Approving saves pending edits in the same request, so what is approved is what runs.
-      const data: UpdateScriptData = status === 'APPROVED' && isDirty ? { code: draftCode, fileName: draftName.trim(), status } : { status };
-      replace(await updateScript(selected.id, data));
+      const edits: UpdateScriptData = status === 'APPROVED' && isDirty ? { code: draftCode, fileName: draftName.trim() } : {};
+      replace(await updateScript(selected.id, { ...edits, status, updatedAt: selected.updatedAt }));
       setNotice(status === 'APPROVED' ? 'Approved: this script runs on the next execution.' : 'Moved back to DRAFT: excluded from runs.');
     });
 
   const onDelete = () =>
     selected &&
-    window.confirm(`Delete ${selected.fileName}? This cannot be undone.`) &&
-    run('delete', async () => {
-      await deleteScript(selected.id);
-      const next = scripts.filter((s) => s.id !== selected.id);
-      setScripts(next);
-      onCountChange?.(target.id, next.length);
-      select(next[0] ?? null);
+    setConfirmation({
+      title: `Delete ${selected.fileName}?`,
+      description: 'The script and its approval are removed. This cannot be undone.',
+      confirmLabel: 'Delete',
+      action: async () => {
+        await deleteScript(selected.id);
+        const next = scripts.filter((s) => s.id !== selected.id);
+        setScripts(next);
+        onCountChange?.(target.id, next.length);
+        select(next[0] ?? null);
+      },
     });
 
   const onDownload = () => {
@@ -211,7 +239,7 @@ export default function ScriptsModal({ projectId, target, canEdit, onClose, onCo
             </select>
             <button
               type="button"
-              onClick={() => testCaseId && void onGenerate(testCaseId)}
+              onClick={() => testCaseId && leaveEditor(() => void onGenerate(testCaseId))}
               disabled={!testCaseId || busy !== null}
               className={`${buttonClass} bg-primary py-2 text-primary-foreground hover:bg-primary/90`}
             >
@@ -238,8 +266,8 @@ export default function ScriptsModal({ projectId, target, canEdit, onClose, onCo
           </div>
         )}
 
-        <div className="flex min-h-0 flex-1 gap-4 p-6">
-          <ul className="w-72 shrink-0 space-y-1 overflow-y-auto" aria-label="Generated scripts">
+        <div className="flex min-h-0 flex-1 flex-col gap-4 p-4 md:flex-row md:p-6">
+          <ul className="max-h-32 shrink-0 space-y-1 overflow-y-auto md:max-h-none md:w-72" aria-label="Generated scripts">
             {isLoading && (
               <li className="flex justify-center py-6" role="status" aria-label="Loading scripts">
                 <Loader2 className="h-5 w-5 animate-spin text-primary" />
@@ -256,8 +284,7 @@ export default function ScriptsModal({ projectId, target, canEdit, onClose, onCo
                   type="button"
                   onClick={() => {
                     if (s.id === selectedId) return;
-                    if (isDirty && !window.confirm('Discard unsaved changes to this script?')) return;
-                    select(s);
+                    leaveEditor(() => select(s));
                   }}
                   aria-current={s.id === selectedId}
                   className={`w-full rounded-md border px-3 py-2 text-left text-sm transition-colors ${
@@ -276,7 +303,7 @@ export default function ScriptsModal({ projectId, target, canEdit, onClose, onCo
             ))}
           </ul>
 
-          <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             {!selected ? (
               <div className="flex flex-1 flex-col items-center justify-center rounded-lg border border-dashed border-border text-sidebar-foreground">
                 <FileCode2 className="mb-2 h-8 w-8 opacity-50" />
@@ -323,8 +350,8 @@ export default function ScriptsModal({ projectId, target, canEdit, onClose, onCo
                       <Download className="mr-1.5 h-3.5 w-3.5" /> Download
                     </button>
                     {canEdit && (
-                      <button type="button" onClick={() => void onDelete()} disabled={busy !== null} aria-label={`Delete ${selected.fileName}`} className={`${buttonClass} text-red-500 hover:bg-red-500/10`}>
-                        {busy === 'delete' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                      <button type="button" onClick={onDelete} disabled={busy !== null} aria-label={`Delete ${selected.fileName}`} className={`${buttonClass} text-red-500 hover:bg-red-500/10`}>
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
                     )}
                   </div>
@@ -347,6 +374,14 @@ export default function ScriptsModal({ projectId, target, canEdit, onClose, onCo
           </div>
         </div>
       </div>
+      <ConfirmDialog
+        open={confirmation !== null}
+        title={confirmation?.title ?? ''}
+        description={confirmation?.description ?? ''}
+        confirmLabel={confirmation?.confirmLabel}
+        onConfirm={async () => confirmation?.action()}
+        onClose={() => setConfirmation(null)}
+      />
     </div>
   );
 }

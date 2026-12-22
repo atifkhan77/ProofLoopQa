@@ -1,3 +1,4 @@
+import { API_ORIGIN } from './helpers/env';
 import type http from 'node:http';
 import { test, expect, request, type APIRequestContext } from '@playwright/test';
 import { prisma } from '@proofloop/prisma';
@@ -11,7 +12,7 @@ import { TARGET, startTarget } from './helpers/target-server';
  * (SSRF_ALLOWED_TARGETS in playwright.config.ts). Everything else must be blocked.
  */
 
-const API = 'http://localhost:4000/api/';
+const API = `${API_ORIGIN}/api/`;
 const runId = Date.now();
 const ORG_PREFIX = `E2E ApiExec ${runId}`;
 
@@ -184,7 +185,7 @@ test('same-host redirect is followed', async () => {
 test('SSRF: internal and special-purpose targets are blocked with 403 and nothing is recorded', async () => {
   const blocked = [
     'http://127.0.0.1:4000/api/health',
-    'http://localhost:4000/api/health', // via DNS
+    `${API_ORIGIN}/api/health`, // via DNS
     'http://0x7f000001:4000/', // hex IPv4, normalised by the URL parser
     'http://2130706433:4000/', // decimal IPv4
     'http://169.254.169.254/latest/meta-data/',

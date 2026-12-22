@@ -46,7 +46,8 @@ function mapStrings(value: unknown, fn: (s: string) => string): unknown {
   return value;
 }
 
-function referencedNames(parts: RequestParts): Set<string> {
+/** Names of every {{VARIABLE}} used anywhere in the request. */
+export function referencedNames(parts: RequestParts): Set<string> {
   const names = new Set<string>();
   const collect = (s: string) => {
     for (const m of s.matchAll(VARIABLE)) names.add(m[1]);
@@ -55,13 +56,19 @@ function referencedNames(parts: RequestParts): Set<string> {
   return names;
 }
 
-/** host[:port] of a URL, or null if it does not parse. */
-function hostOf(url: string): string | null {
+function parseUrl(url: string): URL | null {
   try {
-    return new URL(url).host.toLowerCase();
+    return new URL(url);
   } catch {
     return null;
   }
+}
+
+/** Same host[:port], and no downgrade from an https base URL to plain http. */
+function isBoundTo(endpoint: string, base: URL): boolean {
+  const target = parseUrl(endpoint);
+  if (!target || target.host !== base.host) return false;
+  return target.protocol === base.protocol || base.protocol === 'http:';
 }
 
 export function resolveRequest(parts: RequestParts, environment: ResolvableEnvironment | null): ResolvedRequest {
@@ -100,13 +107,13 @@ export function resolveRequest(parts: RequestParts, environment: ResolvableEnvir
   const usedSecrets = [...names].filter((n) => secretKeys.has(n));
   if (usedSecrets.length > 0) {
     const list = usedSecrets.map((n) => `{{${n}}}`).join(', ');
-    const allowedHost = environment?.baseUrl ? hostOf(environment.baseUrl) : null;
-    if (!allowedHost) {
+    const base = environment?.baseUrl ? parseUrl(environment.baseUrl) : null;
+    if (!base) {
       throw new InvalidEndpointError(`Secret variables (${list}) require the environment to have a base URL`);
     }
-    if (hostOf(endpoint) !== allowedHost) {
+    if (!isBoundTo(endpoint, base)) {
       throw new InvalidEndpointError(
-        `Secret variables (${list}) can only be sent to the environment's base URL host (${allowedHost})`,
+        `Secret variables (${list}) can only be sent to the environment's base URL host (${base.host})`,
       );
     }
   }

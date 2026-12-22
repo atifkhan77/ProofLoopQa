@@ -37,6 +37,9 @@ const GlobalIntegrationsPage = lazy(() => import('@/pages/integrations/GlobalInt
 const ProjectTestCyclesPage = lazy(() => import('@/pages/test-cycles/ProjectTestCyclesPage'));
 const GlobalTestCyclesPage = lazy(() => import('@/pages/test-cycles/GlobalTestCyclesPage'));
 const TestCycleDetailPage = lazy(() => import('@/pages/test-cycles/TestCycleDetailPage'));
+const ProjectRegressionPage = lazy(() => import('@/pages/regression/ProjectRegressionPage'));
+const GlobalRegressionPage = lazy(() => import('@/pages/regression/GlobalRegressionPage'));
+const AcceptInvitePage = lazy(() => import('@/pages/auth/AcceptInvitePage'));
 const ProjectQualityGatePage = lazy(() => import('@/pages/quality-gate/ProjectQualityGatePage'));
 const GlobalQualityGatePage = lazy(() => import('@/pages/quality-gate/GlobalQualityGatePage'));
 const RequirementIntelligencePage = lazy(() => import('@/pages/requirements/RequirementIntelligencePage'));
@@ -81,6 +84,7 @@ export default function App() {
                 <Route path="/register" element={<RegisterPage />} />
                 <Route path="/forgot-password" element={<ForgotPasswordPage />} />
                 <Route path="/reset-password" element={<ResetPasswordPage />} />
+                <Route path="/accept-invite" element={<AcceptInvitePage />} />
               </Route>
 
               {/* Protected routes inside the AppLayout shell */}
@@ -109,7 +113,8 @@ export default function App() {
                   <Route path="integrations" element={<GlobalIntegrationsPage />} />
                   <Route path="projects/:projectId/test-cycles" element={<ProjectTestCyclesPage />} />
                   <Route path="test-cycles" element={<GlobalTestCyclesPage />} />
-                  <Route path="regression" element={<GlobalTestCyclesPage />} />
+                  <Route path="regression" element={<GlobalRegressionPage />} />
+                  <Route path="projects/:projectId/regression" element={<ProjectRegressionPage />} />
                   <Route path="test-cycles/:cycleId" element={<TestCycleDetailPage />} />
                   <Route path="requirements" element={<RequirementIntelligencePage />} />
                   <Route path="ai-brain" element={<AiQaBrainPage />} />

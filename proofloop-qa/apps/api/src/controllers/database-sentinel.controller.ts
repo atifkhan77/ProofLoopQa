@@ -1,147 +1,164 @@
-import { Response } from 'express';
-import { z } from 'zod';
+import type { Response } from 'express';
 import { prisma } from '../db';
-import { PrismaClient } from '@proofloop/prisma';
-import { AuthRequest } from '../middlewares/auth.middleware';
-import { handleError } from '../utils/http-error';
-import { assertSafeHost, isSsrfError } from '../utils/ssrf-guard';
+import type { AuthRequest } from '../middlewares/auth.middleware';
+import { recordAudit } from '../services/audit.service';
+import {
+  createCheck,
+  deleteCheck,
+  findOwnCheck,
+  listChecks,
+  listRuns,
+  MAX_CHECKS_PER_ENVIRONMENT,
+  runAll,
+  runOne,
+  updateCheck,
+} from '../services/database-sentinel/check.service';
+import { assertSafeConnection, encryptConnection } from '../services/database-sentinel/connection';
+import { TargetError } from '../services/database-sentinel/errors';
+import { withTargetDatabase } from '../services/database-sentinel/executor';
+import { guardQuery } from '../services/database-sentinel/query-guard';
+import type { QueryResult } from '../services/database-sentinel/result';
+import { buildVerifiedCheck, readSchema } from '../services/database-sentinel/schema-browser';
+import { handleError, isUniqueViolation } from '../utils/http-error';
+import { pagingSchema } from '../validations/common.validation';
+import {
+  checkPatchSchema,
+  checkSchema,
+  checkTemplateSchema,
+  connectionSchema,
+  querySchema,
+  testConnectionSchema,
+} from '../validations/database-sentinel.validation';
 
-const FORBIDDEN_SQL = /\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|EXEC|EXECUTE|GRANT|REVOKE|FLUSH)\b/i;
-const MAX_ROWS = 100;
-const STATEMENT_TIMEOUT_MS = 5000;
+const notFound = (res: Response, entity: string) => {
+  res.status(404).json({ error: `${entity} not found` });
+};
 
-/**
- * First line of defence only (fast, readable error). The real guarantee is the READ ONLY
- * transaction in runReadOnly(): a regex cannot catch side-effecting functions such as
- * pg_terminate_backend() or set_config() inside a SELECT.
- */
-function isReadOnlyQuery(query: string): boolean {
-  const trimmed = query.trim();
-  // Strip trailing semicolon if single
-  const singleQuery = trimmed.replace(/;\s*$/, '');
-  // Multiple statements not allowed
-  if (singleQuery.includes(';')) {
-    return false;
-  }
-  if (FORBIDDEN_SQL.test(singleQuery)) {
-    return false;
-  }
-  // Must start with SELECT, EXPLAIN, or WITH
-  return /^(SELECT|EXPLAIN|WITH)\b/i.test(singleQuery);
-}
-
-/** postgres(ql)://user:pass@host:port/db only. '' / null clears the connection. */
-const connectionSchema = z.object({
-  connectionString: z
-    .union([
-      z
-        .string()
-        .trim()
-        .max(2048)
-        .refine((v) => v === '' || /^postgres(ql)?:\/\/[^/]+/i.test(v), {
-          message: 'Connection string must be a postgres:// or postgresql:// URL',
-        }),
-      z.null(),
-    ])
-    .optional(),
-});
-
-const querySchema = z.object({
-  query: z.string().trim().min(1, 'SQL query string is required').max(20_000),
-});
-
-/** Target host must be public (SSRF): blocks the app's own database, localhost and internal networks. */
-async function assertSafeConnection(connectionString: string): Promise<void> {
-  const url = new URL(connectionString);
-  try {
-    await assertSafeHost(url.hostname, url.port || '5432');
-  } catch (error) {
-    if (isSsrfError(error)) throw error;
-    throw new UnresolvableHostError(); // DNS failure: the user's input, not a server error
-  }
-}
-
-class UnresolvableHostError extends Error {
-  constructor() {
-    super('Database host could not be resolved');
-  }
-}
-
-/** 400 for connection-target problems; false = not one of ours. */
-function sendTargetError(error: unknown, res: Response): boolean {
-  if (isSsrfError(error)) {
-    res.status(400).json({ error: 'Database host must be a public address' });
-    return true;
-  }
-  if (error instanceof UnresolvableHostError) {
+function fail(error: unknown, res: Response): void {
+  if (error instanceof TargetError) {
     res.status(400).json({ error: error.message });
-    return true;
+    return;
   }
-  return false;
-}
-
-/** READ ONLY transaction + statement timeout: the database itself enforces read-only. */
-async function runReadOnly(client: PrismaClient, query: string): Promise<unknown> {
-  const [, , results] = await client.$transaction([
-    client.$executeRawUnsafe('SET TRANSACTION READ ONLY'),
-    client.$executeRawUnsafe(`SET LOCAL statement_timeout = ${STATEMENT_TIMEOUT_MS}`),
-    client.$queryRawUnsafe(query),
-  ]);
-  return results;
+  if (isUniqueViolation(error)) {
+    res.status(409).json({ error: 'A check with this name already exists in this environment' });
+    return;
+  }
+  handleError(error, res);
 }
 
 const findOwnEnvironment = (environmentId: string, organizationId: string) =>
   prisma.projectEnvironment.findFirst({ where: { id: environmentId, project: { organizationId } } });
+type Environment = NonNullable<Awaited<ReturnType<typeof findOwnEnvironment>>>;
 
-export const getDatabaseConnection = async (req: AuthRequest, res: Response): Promise<void> => {
+/**
+ * Never fall back to the application database when there is no connection: it holds every
+ * tenant's data (users, password hashes, reset tokens, integration secrets).
+ */
+function requireConnection(environment: { dbConnectionString: string | null }): string {
+  if (!environment.dbConnectionString) throw new TargetError('No target database configured for this environment');
+  return environment.dbConnectionString;
+}
+
+type EnvironmentHandler = (environment: Environment, req: AuthRequest, res: Response) => Promise<void>;
+type CheckHandler = (check: NonNullable<Awaited<ReturnType<typeof findOwnCheck>>>, req: AuthRequest, res: Response) => Promise<void>;
+
+/** Loads the environment of the caller's organization (404 otherwise) and maps errors. */
+const forEnvironment = (handler: EnvironmentHandler) => async (req: AuthRequest, res: Response) => {
   try {
-    const env = await findOwnEnvironment(req.params.environmentId, req.user!.organizationId);
-    if (!env) {
-      res.status(404).json({ error: 'Environment not found' });
-      return;
-    }
-
-    res.json({
-      environmentId: env.id,
-      name: env.name,
-      hasConnectionString: !!env.dbConnectionString,
-      dbConnectionString: env.dbConnectionString ? '********' : null,
-    });
+    const environment = await findOwnEnvironment(req.params.environmentId, req.user!.organizationId);
+    if (!environment) return notFound(res, 'Environment');
+    await handler(environment, req, res);
   } catch (error) {
-    handleError(error, res);
+    fail(error, res);
   }
 };
 
-export const updateDatabaseConnection = async (req: AuthRequest, res: Response): Promise<void> => {
+const forCheck = (handler: CheckHandler) => async (req: AuthRequest, res: Response) => {
   try {
-    const { connectionString } = connectionSchema.parse(req.body);
-
-    const env = await findOwnEnvironment(req.params.environmentId, req.user!.organizationId);
-    if (!env) {
-      res.status(404).json({ error: 'Environment not found' });
-      return;
-    }
-
-    const value = connectionString ? connectionString : null;
-    if (value) await assertSafeConnection(value);
-
-    const updated = await prisma.projectEnvironment.update({
-      where: { id: env.id },
-      data: { dbConnectionString: value },
-    });
-
-    res.json({
-      environmentId: updated.id,
-      name: updated.name,
-      hasConnectionString: !!updated.dbConnectionString,
-      dbConnectionString: updated.dbConnectionString ? '********' : null,
-      message: 'Database connection configuration updated successfully',
-    });
+    const check = await findOwnCheck(req.params.checkId, req.user!.organizationId);
+    if (!check) return notFound(res, 'Check');
+    await handler(check, req, res);
   } catch (error) {
-    if (sendTargetError(error, res)) return;
-    handleError(error, res);
+    fail(error, res);
   }
 };
+
+// ---------- Connection ----------
+
+const connectionView = ({ id, name, dbConnectionString }: Environment) => ({
+  environmentId: id,
+  name,
+  hasConnectionString: !!dbConnectionString,
+  dbConnectionString: dbConnectionString ? '********' : null,
+});
+
+export const getDatabaseConnection = forEnvironment(async (environment, _req, res) => {
+  res.json(connectionView(environment));
+});
+
+export const updateDatabaseConnection = forEnvironment(async (environment, req, res) => {
+  const connectionString = connectionSchema.parse(req.body).connectionString || null;
+  if (connectionString) await assertSafeConnection(connectionString);
+
+  const updated = await prisma.$transaction(async (tx) => {
+    const saved = await tx.projectEnvironment.update({
+      where: { id: environment.id },
+      data: { dbConnectionString: connectionString ? encryptConnection(connectionString) : null },
+    });
+    if (connectionString || environment.dbConnectionString) {
+      const action = connectionString ? 'database_connection.updated' : 'database_connection.removed';
+      const details = { environment: environment.name };
+      await recordAudit(req.user!, { action, entityType: 'ProjectEnvironment', entityId: saved.id, projectId: saved.projectId, details }, tx);
+    }
+    return saved;
+  });
+  res.json({ ...connectionView(updated), message: 'Database connection configuration updated successfully' });
+});
+
+/** Answers 200 with ok: false when the database cannot be reached: the test itself worked. */
+export const testDatabaseConnection = forEnvironment(async (environment, req, res) => {
+  const candidate = testConnectionSchema.parse(req.body ?? {}).connectionString;
+  const connection = candidate ? encryptConnection(candidate) : requireConnection(environment);
+  const start = Date.now();
+  try {
+    const { rows } = await withTargetDatabase(connection, (target) => target.select(`SELECT current_setting('server_version') AS version`));
+    res.json({ ok: true, serverVersion: rows[0].version, durationMs: Date.now() - start });
+  } catch (error) {
+    if (!(error instanceof TargetError)) throw error;
+    res.json({ ok: false, error: error.message, durationMs: Date.now() - start });
+  }
+});
+
+// ---------- Ad hoc queries ----------
+
+type RunOutcome = { status: 'SUCCEEDED'; rowCount: number; truncated: boolean } | { status: 'FAILED'; error: string };
+
+/** The query text is kept, never its results. */
+const auditQuery = (req: AuthRequest, environment: Environment, query: string, outcome: RunOutcome & { durationMs: number }) =>
+  recordAudit(req.user!, {
+    action: 'database_query.executed',
+    entityType: 'ProjectEnvironment',
+    entityId: environment.id,
+    projectId: environment.projectId,
+    details: { environment: environment.name, query, ...outcome },
+  });
+
+async function runAudited(req: AuthRequest, environment: Environment, query: string, guard: { sql: string; isExplain: boolean }) {
+  const connection = requireConnection(environment);
+  const start = Date.now();
+  let result: QueryResult;
+  try {
+    result = await withTargetDatabase(connection, (target) => (guard.isExplain ? target.explain(guard.sql) : target.select(guard.sql)));
+  } catch (error) {
+    if (error instanceof TargetError) {
+      await auditQuery(req, environment, query, { status: 'FAILED', error: error.message, durationMs: Date.now() - start });
+    }
+    throw error;
+  }
+  const durationMs = Date.now() - start;
+  await auditQuery(req, environment, query, { status: 'SUCCEEDED', rowCount: result.rows.length, truncated: result.truncated, durationMs });
+  return { ...result, durationMs };
+}
 
 export const executeDatabaseSentinelQuery = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
@@ -150,71 +167,88 @@ export const executeDatabaseSentinelQuery = async (req: AuthRequest, res: Respon
       res.status(400).json({ error: 'environmentId is required' });
       return;
     }
-
     const parsed = querySchema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'SQL query string is required' });
+      res.status(400).json({ error: parsed.error.issues[0].code === 'too_big' ? 'SQL query is too long' : 'SQL query string is required' });
       return;
     }
-    const query = parsed.data.query;
-
-    // Security Gate 1: Strict read-only query assertion
-    if (!isReadOnlyQuery(query)) {
-      res.status(400).json({
-        error: 'Security Violation: Database Sentinel permits ONLY read-only SELECT queries. Data mutation commands (INSERT, UPDATE, DELETE, DROP) are strictly forbidden.',
-      });
+    const { query } = parsed.data;
+    const guard = guardQuery(query);
+    if (!guard.ok) {
+      res.status(400).json({ error: `Security Violation: ${guard.reason}` });
       return;
     }
+    const environment = await findOwnEnvironment(environmentId, req.user!.organizationId);
+    if (!environment) return notFound(res, 'Environment');
 
-    const env = await findOwnEnvironment(environmentId, req.user!.organizationId);
-    if (!env) {
-      res.status(404).json({ error: 'Environment not found' });
-      return;
-    }
-
-    // Never fall back to the application database: it holds every tenant's data
-    // (users, password hashes, reset tokens, integration secrets).
-    if (!env.dbConnectionString) {
-      res.status(400).json({ error: 'No target database configured for this environment' });
-      return;
-    }
-
-    // Re-checked on every run: DNS for the host may have changed since it was saved.
-    await assertSafeConnection(env.dbConnectionString);
-
-    const targetClient = new PrismaClient({
-      datasources: { db: { url: env.dbConnectionString } },
+    const { rows, fields, truncated, durationMs } = await runAudited(req, environment, query, guard);
+    res.json({
+      environmentName: environment.name,
+      query,
+      rowCount: rows.length,
+      fields,
+      rows,
+      truncated,
+      durationMs,
+      executedAt: new Date().toISOString(),
     });
-
-    try {
-      const start = Date.now();
-      let results: unknown;
-      try {
-        results = await runReadOnly(targetClient, query);
-      } catch (queryError) {
-        // Error from the user's own target database (syntax, read-only violation, timeout).
-        const message = (queryError as Error).message?.split('\n').filter(Boolean).pop() ?? 'Query failed';
-        res.status(400).json({ error: `Query failed: ${message.slice(0, 300)}` });
-        return;
-      }
-      const duration = Date.now() - start;
-      const rows = Array.isArray(results) ? results.slice(0, MAX_ROWS) : [];
-      const fields = rows.length > 0 && typeof rows[0] === 'object' && rows[0] !== null ? Object.keys(rows[0]) : [];
-
-      res.json({
-        environmentName: env.name,
-        query,
-        rowCount: rows.length,
-        fields,
-        rows,
-        durationMs: duration,
-        executedAt: new Date().toISOString(),
-      });
-    } finally {
-      await targetClient.$disconnect().catch(() => {});
-    }
   } catch (error) {
-    if (sendTargetError(error, res)) return;
-    handleError(error, res);
+    fail(error, res);
   }
 };
+
+// ---------- Schema and check builder ----------
+
+export const getDatabaseSchema = forEnvironment(async (environment, _req, res) => {
+  res.json(await withTargetDatabase(requireConnection(environment), readSchema));
+});
+
+export const buildDatabaseCheck = forEnvironment(async (environment, req, res) => {
+  const template = checkTemplateSchema.parse(req.body);
+  const result = await withTargetDatabase(requireConnection(environment), (target) => buildVerifiedCheck(target, template));
+  if ('missing' in result) {
+    res.status(400).json({ error: `Column ${result.missing} does not exist in the target database` });
+    return;
+  }
+  res.json(result.check);
+});
+
+// ---------- Saved checks ----------
+
+export const getDatabaseChecks = forEnvironment(async (environment, _req, res) => {
+  res.json(await listChecks(environment.id));
+});
+
+export const createDatabaseCheck = forEnvironment(async (environment, req, res) => {
+  const check = await createCheck(req.user!, environment, checkSchema.parse(req.body));
+  if (!check) {
+    res.status(409).json({ error: `An environment can have at most ${MAX_CHECKS_PER_ENVIRONMENT} checks` });
+    return;
+  }
+  res.status(201).json(check);
+});
+
+export const runAllDatabaseChecks = forEnvironment(async (environment, req, res) => {
+  res.json(await runAll(req.user!, environment.id, requireConnection(environment)));
+});
+
+export const updateDatabaseCheck = forCheck(async (check, req, res) => {
+  const { name, description, query, expectation, expected } = check;
+  const merged = { name, description, query, expectation, expected, ...checkPatchSchema.parse(req.body) };
+  res.json(await updateCheck(req.user!, check, checkSchema.parse(merged)));
+});
+
+export const deleteDatabaseCheck = forCheck(async (check, req, res) => {
+  await deleteCheck(req.user!, check);
+  res.status(204).end();
+});
+
+export const runDatabaseCheck = forCheck(async (check, req, res) => {
+  res.status(201).json(await runOne(req.user!, check, requireConnection(check.environment)));
+});
+
+export const getDatabaseCheckRuns = forCheck(async (check, req, res) => {
+  const { runs, total } = await listRuns(check.id, pagingSchema.parse(req.query));
+  res.setHeader('X-Total-Count', String(total));
+  res.json(runs);
+});

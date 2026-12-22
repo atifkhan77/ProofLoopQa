@@ -1,192 +1,90 @@
-import axios from 'axios';
 import { prisma } from '../db';
-import {
-  assertSafeUrl,
-  checkRedirect,
-  safeAgents,
-  isSsrfError,
-  InvalidEndpointError,
-  SsrfBlockedError,
-} from '../utils/ssrf-guard';
 import { describeError } from '../utils/redact';
+import { openWebhook } from './integrations/credentials';
+import { commonStatusError, deliver, type Transport } from './integrations/http-delivery';
+import { IntegrationError } from './integrations/integration-error';
+import { checkProject, type JiraAccess } from './integrations/jira-client';
+import { pushDefect } from './integrations/jira-sync.service';
+import { findIntegration } from './integrations/settings.service';
+import { criticalDefectMessage, executionFailureMessage, type CriticalDefectInfo, type FailedRunInfo } from './integrations/slack-message';
 
-const TIMEOUT_MS = 10_000;
+/**
+ * Entry points for other modules. None of them throws: a broken integration must not fail the
+ * action that triggered it. Implementation: services/integrations/.
+ */
 
-export async function sendSlackWebhook(webhookUrl: string, payload: Record<string, unknown>): Promise<{ success: boolean; error?: string }> {
+type DeliveryResult = { success: boolean; error?: string };
+
+/** Only messages written for users leave this module; anything else could carry a URL or token. */
+function toResult(error: unknown, fallback: string): DeliveryResult {
+  if (error instanceof IntegrationError) return { success: false, error: error.message };
+  console.error('[integration.service] unexpected error:', describeError(error));
+  return { success: false, error: fallback };
+}
+
+function slackStatusError(status: number): string {
+  const common = commonStatusError(status, 'Slack');
+  if (common) return common.message;
+  if (status === 403 || status === 404 || status === 410) return `Slack does not accept this webhook any more (status ${status}). Create a new one.`;
+  return `Slack rejected the message (status ${status})`;
+}
+
+/** `webhookUrl` may be the stored (encrypted) value or a plain URL. */
+export async function sendSlackWebhook(webhookUrl: string, payload: Record<string, unknown>, transport?: Transport): Promise<DeliveryResult> {
   try {
-    const url = await assertSafeUrl(webhookUrl);
-    await axios.post(url.toString(), payload, {
-      timeout: TIMEOUT_MS,
-      beforeRedirect: checkRedirect,
-      ...safeAgents,
-      proxy: false,
-    });
-    return { success: true };
+    const { status } = await deliver(
+      { method: 'POST', url: openWebhook(webhookUrl), headers: { 'Content-Type': 'application/json' }, body: payload },
+      { target: 'Webhook target', repeatable: true, transport }, // a message sent twice is better than one lost
+    );
+    return status >= 200 && status < 300 ? { success: true } : { success: false, error: slackStatusError(status) };
   } catch (error) {
-    if (isSsrfError(error)) {
-      return { success: false, error: 'SSRF Blocked: Webhook target resolves to an unauthorized address' };
-    }
-    if (error instanceof InvalidEndpointError || error instanceof SsrfBlockedError) {
-      return { success: false, error: error.message };
-    }
-    return { success: false, error: (error as Error).message };
+    return toResult(error, 'The message could not be sent to Slack');
   }
 }
 
-export async function sendSlackExecutionFailureAlert(
-  projectId: string,
-  runInfo: { runId: string; projectName: string; trigger: string; passedCount: number; failedCount: number },
-): Promise<void> {
+async function alertProject(projectId: string, what: string, payload: Record<string, unknown>): Promise<void> {
   try {
-    const integration = await prisma.integration.findFirst({
-      where: { projectId, type: 'SLACK', enabled: true },
-    });
-    if (!integration?.webhookUrl) return;
-
-    const payload = {
-      text: `🚨 [ProofLoop] Automation Execution ${runInfo.runId} FAILED in project ${runInfo.projectName}`,
-      blocks: [
-        {
-          type: 'section',
-          text: {
-            type: 'mrkdwn',
-            text: `*🚨 Playwright Automation Execution Failed*\n*Project:* ${runInfo.projectName}\n*Run ID:* ${runInfo.runId}\n*Trigger:* ${runInfo.trigger}\n*Results:* :x: ${runInfo.failedCount} Failed | :white_check_mark: ${runInfo.passedCount} Passed`,
-          },
-        },
-      ],
-    };
-
-    await sendSlackWebhook(integration.webhookUrl, payload);
-  } catch (err) {
-    console.error('[integration.service] Failed to send Slack execution failure alert:', describeError(err));
+    const integration = await findIntegration(projectId, 'SLACK');
+    if (!integration?.enabled || !integration.webhookUrl) return;
+    const result = await sendSlackWebhook(integration.webhookUrl, payload);
+    if (!result.success) console.error(`[integration.service] Slack ${what} alert not delivered: ${result.error}`);
+  } catch (error) {
+    console.error(`[integration.service] Slack ${what} alert failed:`, describeError(error));
   }
 }
 
-export async function sendSlackCriticalDefectAlert(
-  projectId: string,
-  defectInfo: { bugId: string; title: string; reporterName: string; projectName: string },
-): Promise<void> {
-  try {
-    const integration = await prisma.integration.findFirst({
-      where: { projectId, type: 'SLACK', enabled: true },
-    });
-    if (!integration?.webhookUrl) return;
+export const sendSlackExecutionFailureAlert = (projectId: string, runInfo: FailedRunInfo): Promise<void> =>
+  alertProject(projectId, 'execution failure', executionFailureMessage(runInfo));
 
-    const payload = {
-      text: `🔥 [ProofLoop] CRITICAL Defect Logged: ${defectInfo.bugId} - ${defectInfo.title}`,
-      blocks: [
-        {
-          type: 'section',
-          text: {
-            type: 'mrkdwn',
-            text: `*🔥 CRITICAL Defect Logged*\n*Project:* ${defectInfo.projectName}\n*Bug ID:* ${defectInfo.bugId}\n*Title:* ${defectInfo.title}\n*Reporter:* ${defectInfo.reporterName}\n*Severity:* \`CRITICAL\``,
-          },
-        },
-      ],
-    };
+export const sendSlackCriticalDefectAlert = (projectId: string, defectInfo: CriticalDefectInfo): Promise<void> =>
+  alertProject(projectId, 'critical defect', criticalDefectMessage(defectInfo));
 
-    await sendSlackWebhook(integration.webhookUrl, payload);
-  } catch (err) {
-    console.error('[integration.service] Failed to send Slack critical defect alert:', describeError(err));
-  }
-}
-
+/** Automatic push of a new defect, recorded in the audit trail under its reporter. */
 export async function createJiraIssueForDefect(
   projectId: string,
   defect: { id: string; bugId: string; title: string; description: string; stepsToReproduce?: string | null; severity: string },
+  transport?: Transport,
 ): Promise<string | null> {
   try {
-    const integration = await prisma.integration.findFirst({
-      where: { projectId, type: 'JIRA', enabled: true },
+    const integration = await findIntegration(projectId, 'JIRA');
+    if (!integration?.enabled) return null;
+    const { reporter, project } = await prisma.defect.findUniqueOrThrow({
+      where: { id: defect.id },
+      select: { reporter: { select: { id: true, role: true } }, project: { select: { organizationId: true } } },
     });
-
-    if (
-      !integration ||
-      !integration.jiraHost ||
-      !integration.jiraEmail ||
-      !integration.jiraApiToken ||
-      !integration.jiraProjectKey
-    ) {
-      return null;
-    }
-
-    const host = integration.jiraHost.replace(/\/+$/, '');
-    const issueEndpoint = `${host}/rest/api/2/issue`;
-    const url = await assertSafeUrl(issueEndpoint);
-
-    const authHeader = `Basic ${Buffer.from(`${integration.jiraEmail}:${integration.jiraApiToken}`).toString('base64')}`;
-
-    const jiraPayload = {
-      fields: {
-        project: { key: integration.jiraProjectKey },
-        summary: `[ProofLoop ${defect.bugId}] ${defect.title}`,
-        description: `${defect.description}\n\n*Steps to Reproduce:*\n${defect.stepsToReproduce || 'None provided'}\n\n*ProofLoop Bug ID:* ${defect.bugId}\n*Severity:* ${defect.severity}`,
-        issuetype: { name: integration.jiraIssueType || 'Bug' },
-      },
-    };
-
-    const response = await axios.post(url.toString(), jiraPayload, {
-      headers: {
-        Authorization: authHeader,
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      timeout: TIMEOUT_MS,
-      beforeRedirect: checkRedirect,
-      ...safeAgents,
-      proxy: false,
-    });
-
-    const jiraKey = response.data?.key as string | undefined;
-    if (jiraKey) {
-      await prisma.defect.update({
-        where: { id: defect.id },
-        data: { jiraTicketId: jiraKey },
-      });
-      return jiraKey;
-    }
-    return null;
-  } catch (err) {
-    console.error('[integration.service] Failed to push defect to Jira:', describeError(err));
+    const actor = { ...reporter, organizationId: project.organizationId };
+    return (await pushDefect(actor, projectId, defect, transport)).issueKey;
+  } catch (error) {
+    console.error('[integration.service] Failed to push defect to Jira:', describeError(error));
     return null;
   }
 }
 
-export async function testJiraConnection(data: {
-  jiraHost: string;
-  jiraEmail: string;
-  jiraApiToken: string;
-  jiraProjectKey: string;
-}): Promise<{ success: boolean; error?: string }> {
+export async function testJiraConnection(data: JiraAccess & { jiraProjectKey: string }, transport?: Transport): Promise<DeliveryResult> {
   try {
-    const host = data.jiraHost.replace(/\/+$/, '');
-    const endpoint = `${host}/rest/api/2/project/${encodeURIComponent(data.jiraProjectKey)}`;
-    const url = await assertSafeUrl(endpoint);
-
-    const authHeader = `Basic ${Buffer.from(`${data.jiraEmail}:${data.jiraApiToken}`).toString('base64')}`;
-
-    const res = await axios.get(url.toString(), {
-      headers: {
-        Authorization: authHeader,
-        Accept: 'application/json',
-      },
-      timeout: TIMEOUT_MS,
-      beforeRedirect: checkRedirect,
-      ...safeAgents,
-      proxy: false,
-    });
-
-    if (res.status >= 200 && res.status < 300) {
-      return { success: true };
-    }
-    return { success: false, error: `Jira returned status code ${res.status}` };
+    await checkProject(data, data.jiraProjectKey, transport);
+    return { success: true };
   } catch (error) {
-    if (isSsrfError(error)) {
-      return { success: false, error: 'SSRF Blocked: Jira Host resolves to an unauthorized address' };
-    }
-    if (error instanceof InvalidEndpointError || error instanceof SsrfBlockedError) {
-      return { success: false, error: error.message };
-    }
-    return { success: false, error: (error as Error).message };
+    return toResult(error, 'The connection to Jira failed');
   }
 }

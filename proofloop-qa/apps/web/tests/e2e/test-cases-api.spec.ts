@@ -1,3 +1,4 @@
+import { API_ORIGIN } from './helpers/env';
 import { test, expect, request, type APIRequestContext } from '@playwright/test';
 import { prisma, type Role } from '@proofloop/prisma';
 
@@ -7,7 +8,7 @@ import { prisma, type Role } from '@proofloop/prisma';
  * scoping, RBAC, tenant isolation, and that the /api mount stays non-invasive.
  */
 
-const API = 'http://localhost:4000/api/';
+const API = `${API_ORIGIN}/api/`;
 const runId = Date.now();
 const PASSWORD = 'Passw0rd!';
 const ORG_PREFIX = `E2E TcOrg ${runId}`;

@@ -1,4 +1,5 @@
-import { CheckSquare, Database, Settings, Shield, FileJson, PlayCircle, Loader2 } from 'lucide-react';
+import { CheckSquare, Copy, Database, Pencil, Settings, Shield, ShieldAlert, FileJson, PlayCircle, Loader2, Trash2 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import type { ApiRequest, AuthConfig } from '@/lib/api/api-intelligence';
 import { METHOD_COLORS } from './method-colors';
 
@@ -50,15 +51,49 @@ interface RequestDetailsProps {
   /** Omitted for roles that cannot execute (VIEWER). */
   onRun?: () => void;
   isRunning?: boolean;
+  /** Omitted for roles that cannot edit. */
+  onEdit?: () => void;
+  onDuplicate?: () => void;
+  onDelete?: () => void;
 }
 
-export default function RequestDetails({ request, onRun, isRunning = false }: RequestDetailsProps) {
+export default function RequestDetails({ request, onRun, isRunning = false, onEdit, onDuplicate, onDelete }: RequestDetailsProps) {
   return (
     <article aria-labelledby="request-title" className="p-6">
-      <div className="mb-6 flex items-center space-x-3">
-        <span className={`text-lg font-bold ${METHOD_COLORS[request.method]}`}>{request.method}</span>
-        <h2 id="request-title" className="text-xl font-bold text-foreground">{request.name}</h2>
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center space-x-3">
+          <span className={`text-lg font-bold ${METHOD_COLORS[request.method]}`}>{request.method}</span>
+          <h2 id="request-title" className="min-w-0 break-words text-xl font-bold text-foreground">{request.name}</h2>
+        </div>
+        <div className="flex gap-1">
+          {onEdit && (
+            <Button type="button" size="sm" variant="ghost" onClick={onEdit}>
+              <Pencil aria-hidden="true" /> Edit
+            </Button>
+          )}
+          {onDuplicate && (
+            <Button type="button" size="sm" variant="ghost" onClick={onDuplicate}>
+              <Copy aria-hidden="true" /> Duplicate
+            </Button>
+          )}
+          {onDelete && (
+            <Button type="button" size="sm" variant="ghost" onClick={onDelete}>
+              <Trash2 aria-hidden="true" /> Delete
+            </Button>
+          )}
+        </div>
       </div>
+
+      {!!request.warnings?.length && (
+        <div role="note" aria-label="Credential warning" className="mb-6 flex gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-foreground">
+          <ShieldAlert className="h-5 w-5 shrink-0 text-amber-500" aria-hidden="true" />
+          <ul className="space-y-1">
+            {request.warnings.map((w) => (
+              <li key={w.field}>{w.message}</li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div className="mb-6 break-all rounded-lg border border-border bg-sidebar p-4 font-mono text-sm text-foreground">
         {request.endpoint}
@@ -92,8 +127,11 @@ export default function RequestDetails({ request, onRun, isRunning = false }: Re
                   {a.path && <span className="text-sidebar-foreground">{a.path}</span>}
                   <span className="italic text-foreground">{a.operator.replace('_', ' ')}</span>
                   {/* JSON form: "false" (text) and false (boolean) look different. */}
+                  {a.operator === 'matches_schema' && (
+                    <code className="max-h-40 w-full overflow-auto whitespace-pre-wrap text-xs text-sidebar-foreground">{JSON.stringify(a.schema, null, 2)}</code>
+                  )}
                   {a.operator !== 'exists' && a.value !== undefined && <span className="font-bold text-green-500">{JSON.stringify(a.value)}</span>}
-                  {a.operator !== 'exists' && (
+                  {a.operator !== 'exists' && a.operator !== 'matches_schema' && (
                     <span className="text-xs text-sidebar-foreground">({a.dataType ?? inferType(a.value)})</span>
                   )}
                 </li>

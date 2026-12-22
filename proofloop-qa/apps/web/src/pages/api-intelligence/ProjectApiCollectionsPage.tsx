@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
-import { useParams, Link } from 'react-router';
-import { Network, ArrowLeft, Loader2, AlertCircle, Plus, FolderGit2 } from 'lucide-react';
+import { useParams, useNavigate, Link } from 'react-router';
+import { Network, ArrowLeft, Loader2, AlertCircle, Plus, FolderGit2, FileJson } from 'lucide-react';
 import { getApiCollections, createApiCollection, type ApiCollection } from '@/lib/api/api-intelligence';
 import { getProject } from '@/lib/api/projects';
 import { useAuth } from '@/contexts/auth-context';
 import { canManageApiIntelligence } from '@/lib/permissions';
 import { getApiErrorMessage, getApiStatus } from '@/lib/api-error';
+import ImportOpenApiModal from '@/components/api-intelligence/ImportOpenApiModal';
+import { Button } from '@/components/ui/button';
 
 const inputClass =
   'mt-1 block w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary';
@@ -13,6 +15,7 @@ const inputClass =
 export default function ProjectApiCollectionsPage() {
   const { projectId } = useParams<{ projectId: string }>();
   const { user } = useAuth();
+  const navigate = useNavigate();
 
   const [collections, setCollections] = useState<ApiCollection[]>([]);
   const [projectName, setProjectName] = useState('');
@@ -20,6 +23,7 @@ export default function ProjectApiCollectionsPage() {
   const [error, setError] = useState<string | null>(null);
 
   const [isCreating, setIsCreating] = useState(false);
+  const [isImporting, setIsImporting] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [newColName, setNewColName] = useState('');
   const [newColDesc, setNewColDesc] = useState('');
@@ -110,15 +114,24 @@ export default function ProjectApiCollectionsPage() {
           <p className="mt-1 text-sm text-sidebar-foreground">Design state-aware API test collections and assertions.</p>
         </div>
         {allowCreate && !isCreating && (
-          <button
-            type="button"
-            onClick={() => setIsCreating(true)}
-            className="flex items-center rounded-md bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90"
-          >
-            <Plus className="mr-2 h-4 w-4" aria-hidden="true" /> New Collection
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" onClick={() => setIsImporting(true)}>
+              <FileJson aria-hidden="true" /> Import OpenAPI
+            </Button>
+            <Button type="button" onClick={() => setIsCreating(true)}>
+              <Plus aria-hidden="true" /> New Collection
+            </Button>
+          </div>
         )}
       </div>
+
+      {isImporting && projectId && (
+        <ImportOpenApiModal
+          projectId={projectId}
+          onClose={() => setIsImporting(false)}
+          onImported={(collection) => navigate(`/api-collections/${collection.id}`)}
+        />
+      )}
 
       {isCreating && (
         <section aria-labelledby="create-collection-title" className="rounded-xl border border-border bg-sidebar p-5 shadow-sm">

@@ -1,27 +1,57 @@
-import { execSync } from 'node:child_process';
+import { API_ORIGIN } from './helpers/env';
+import { execFileSync, execSync } from 'node:child_process';
 import { test, expect, request, type APIRequestContext } from '@playwright/test';
 import { prisma } from '@proofloop/prisma';
 
 /**
- * Module 5 worker regression: API enqueues a BullMQ job, apps/worker (started by
- * playwright.config.ts) moves the run PENDING -> RUNNING -> PASSED/FAILED.
- * The worker SIMULATES results (5-15 s, random outcome), so assertions check the
- * lifecycle and internal consistency, not specific numbers.
+ * Module 5 worker regression: the API enqueues a BullMQ job, apps/worker (started by
+ * playwright.config.ts) runs the APPROVED script in the Docker sandbox and stores its real
+ * results. Skipped only where Docker is absent.
  */
 
-const API = 'http://localhost:4000/api/';
+const API = `${API_ORIGIN}/api/`;
 const TOKEN_KEY = 'proofloop-auth-token';
 const runId = Date.now();
 const ORG = `E2E Worker ${runId}`;
 const SUITE = 'Worker Suite';
 
+/** Fake credential: the script prints it, the stored log must not contain it. */
+const SECRET = 'test-fake-secret-4711';
+/** npm install and browser start inside the container; another run may be ahead in the queue. */
+const RUN_TIMEOUT = 180_000;
+
+const SCRIPT = `import { test, expect } from '@playwright/test';
+test('approved script runs in a browser', async ({ page }) => {
+  console.log('token:', process.env.API_TOKEN);
+  await page.setContent('<h1>Sandbox</h1>');
+  await expect(page.getByRole('heading')).toHaveText('Sandbox');
+});
+test('skipped on purpose', async () => { test.skip(true, 'not relevant'); });
+`;
+/** Runs until it is stopped. */
+const ENDLESS_SCRIPT = `import { test } from '@playwright/test';
+test.setTimeout(0);
+test('never ends', async () => { console.log('endless test started'); await new Promise(() => setInterval(() => {}, 1000)); });
+`;
+
+const hasDocker = (() => {
+  try {
+    execFileSync('docker', ['version', '--format', '{{.Server.Version}}'], { stdio: 'ignore', timeout: 30_000 });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
 test.describe.configure({ mode: 'serial' });
+test.skip(!hasDocker, 'Docker is not available: automation runs execute in a Docker sandbox');
 
 let api: APIRequestContext;
 let token: string;
 let projectId: string;
 let automationProjectId: string;
 let environmentId: string;
+let scriptId: string;
 
 test.beforeAll(async () => {
   const anon = await request.newContext({ baseURL: API });
@@ -37,6 +67,17 @@ test.beforeAll(async () => {
   projectId = (await (await api.post('projects', { data: { name: `Worker Project ${runId}` } })).json()).id;
   automationProjectId = (await (await api.post(`projects/${projectId}/automation`, { data: { name: SUITE } })).json()).id;
   environmentId = (await (await api.post(`projects/${projectId}/environments`, { data: { name: 'QA' } })).json()).id;
+  const variable = await api.post(`environments/${environmentId}/variables`, { data: { key: 'API_TOKEN', value: SECRET, isSecret: true } });
+  expect(variable.status()).toBe(201);
+
+  // Generated from a test case, then edited and approved through the API like a reviewer would.
+  const testCase = await prisma.testCase.create({
+    data: { tcId: 'TC-001', title: 'Sandbox smoke', priority: 'HIGH', testType: 'UI', automationStatus: 'MANUAL', projectId },
+  });
+  const generated = await api.post(`automation/${automationProjectId}/scripts/generate`, { data: { testCaseId: testCase.id } });
+  expect(generated.status()).toBe(201);
+  scriptId = (await generated.json()).id;
+  expect((await api.patch(`automation/scripts/${scriptId}`, { data: { code: SCRIPT, status: 'APPROVED' } })).status()).toBe(200);
 });
 
 test.afterAll(async () => {
@@ -60,59 +101,68 @@ type Run = {
 
 const listRuns = async (): Promise<Run[]> => (await api.get(`automation/${automationProjectId}/executions`)).json();
 
-test('triggered run goes PENDING -> RUNNING -> PASSED/FAILED with consistent results', async () => {
-  test.setTimeout(90_000); // up to one earlier job (<=15 s) + this one (<=15 s), with slack
+const containersOf = (executionId: string) =>
+  execFileSync('docker', ['ps', '-aq', '--filter', `label=proofloop.execution=${executionId}`], { encoding: 'utf8' }).trim();
+
+test('triggered run goes PENDING -> RUNNING -> PASSED with the results of the approved script', async () => {
+  test.setTimeout(RUN_TIMEOUT + 60_000);
 
   const res = await api.post(`automation/${automationProjectId}/executions`, { data: { environmentId } });
   expect(res.status()).toBe(201);
   const created = await res.json();
   expect(created.status).toBe('PENDING');
 
-  // Simulated runs take >= 5 s, so RUNNING is observable.
-  await expect.poll(async () => (await listRuns())[0].status, { timeout: 30_000 }).toBe('RUNNING');
+  // Starting the container takes seconds, so RUNNING is observable.
+  await expect.poll(async () => (await listRuns())[0].status, { timeout: 60_000 }).toBe('RUNNING');
   const running = (await listRuns())[0];
   expect(running.startTime).not.toBeNull();
   expect(running.endTime).toBeNull();
 
   await expect
-    .poll(async () => (await listRuns())[0].status, { timeout: 30_000, intervals: [1_000] })
+    .poll(async () => (await listRuns())[0].status, { timeout: RUN_TIMEOUT, intervals: [1_000] })
     .toMatch(/^(PASSED|FAILED)$/);
 
-  const run = (await listRuns())[0];
+  const run = await (await api.get(`automation/executions/${created.id}`)).json();
+  expect(run.status, run.logs).toBe('PASSED');
   expect(run.runId).toBe('RUN-001');
   expect(run.projectEnvironment?.name).toBe('QA');
   expect(run.logUrl).toBeNull(); // no fabricated log links
-  const seconds = (Date.parse(run.endTime!) - Date.parse(run.startTime!)) / 1000;
-  expect(seconds).toBeGreaterThanOrEqual(4.9);
-  expect(seconds).toBeLessThanOrEqual(16);
-  expect(run.skippedCount).toBeGreaterThanOrEqual(0);
-  expect(run.skippedCount).toBeLessThanOrEqual(2);
-  if (run.status === 'PASSED') {
-    expect(run.failedCount).toBe(0);
-    expect(run.passedCount).toBeGreaterThanOrEqual(10);
-  } else {
-    expect(run.failedCount).toBeGreaterThanOrEqual(1);
-    expect(run.passedCount).toBeLessThanOrEqual(4);
-  }
+  expect(run.artifacts).toBeNull();
+  expect(Date.parse(run.endTime)).toBeGreaterThan(Date.parse(run.startTime));
+  expect([run.passedCount, run.failedCount, run.skippedCount]).toEqual([1, 0, 1]);
+  expect(run.results.map((r: { title: string; status: string }) => [r.title, r.status])).toEqual([
+    ['approved script runs in a browser', 'passed'],
+    ['skipped on purpose', 'skipped'],
+  ]);
+  expect(run.logs).toContain('token: ***'); // the decrypted value reached the test, and was masked
+  expect(JSON.stringify(run)).not.toContain(SECRET);
+  expect(containersOf(created.id)).toBe('');
 });
 
-test('UI: Refresh in run history shows the finished result and counts', async ({ page }) => {
-  test.setTimeout(90_000);
-  await api.post(`automation/${automationProjectId}/executions`, { data: {} });
+test('UI: run history updates by itself; Stop ends a running test and removes its container', async ({ page }) => {
+  test.setTimeout(RUN_TIMEOUT + 60_000);
+  expect((await api.patch(`automation/scripts/${scriptId}`, { data: { code: ENDLESS_SCRIPT, status: 'APPROVED' } })).status()).toBe(200);
+  const run = await (await api.post(`automation/${automationProjectId}/executions`, { data: {} })).json();
 
   await page.goto('/login');
   await page.evaluate(([k, t]) => localStorage.setItem(k, t), [TOKEN_KEY, token] as const);
   await page.goto(`/projects/${projectId}/automation`);
   const card = page.getByRole('article', { name: SUITE });
   await card.getByRole('button', { name: 'View History' }).click();
-  const newest = card.getByRole('list', { name: `Run history for ${SUITE}` }).getByRole('listitem').first();
-  await expect(newest).toContainText('RUN-002');
+  const rows = card.getByRole('list', { name: `Run history for ${SUITE}` }).getByRole('listitem');
+  await expect(rows.first()).toContainText('RUN-002');
+  await expect(rows.last()).toContainText(/1 passed · 0 failed · 1 skipped · \d+s/);
+  await expect(rows.first()).toContainText('RUNNING', { timeout: 60_000 }); // no Refresh click
+  await expect.poll(() => containersOf(run.id), { timeout: 60_000 }).not.toBe('');
 
-  await expect(async () => {
-    await card.getByRole('button', { name: `Refresh run history for ${SUITE}` }).click();
-    await expect(newest).toContainText(/PASSED|FAILED/, { timeout: 2_000 });
-  }).toPass({ timeout: 60_000, intervals: [2_000] });
-  await expect(newest).toContainText(/\d+ passed · \d+ failed · \d+ skipped · \d+s/);
+  await rows.first().getByRole('button', { name: 'Stop RUN-002' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Stop run' }).click();
+  await expect(rows.first()).toContainText('CANCELLED');
+
+  await expect.poll(() => containersOf(run.id), { timeout: 30_000 }).toBe('');
+  // The log is written after the container is gone: the worker is done with the run, status untouched.
+  await expect.poll(async () => (await (await api.get(`automation/executions/${run.id}`)).json()).logs, { timeout: 30_000 }).toContain('[runner]');
+  expect((await listRuns())[0].status).toBe('CANCELLED');
 });
 
 // Opt-in: stops the proofloop-redis container. Run with:

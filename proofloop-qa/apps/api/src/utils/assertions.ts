@@ -4,6 +4,8 @@ import {
   type Assertion,
   type AssertionDataType,
 } from '../validations/api-intelligence.validation';
+import { validateJsonSchema } from '../services/api-intelligence/json-schema';
+import { isSensitiveName, REDACTED } from './redact';
 
 export interface ResponseSnapshot {
   status: number;
@@ -16,7 +18,17 @@ export interface AssertionFailure extends Assertion {
   actualValue: unknown;
 }
 
+/** One evaluated rule as stored in ApiExecution.assertionResults. */
+export interface AssertionResult {
+  type: Assertion['type'];
+  target: string;
+  expected: string;
+  actual: string;
+  passed: boolean;
+}
+
 const MISSING = undefined;
+const MAX_SHOWN_LENGTH = 500;
 
 /**
  * Minimal JSONPath subset: "$", "$.a.b", "$.items[0].id", "$.items.0.id" (also without "$.").
@@ -136,19 +148,59 @@ export function evaluateAssertions(
   response: ResponseSnapshot,
 ): { passed: true } | { passed: false; failedAssertion: AssertionFailure } {
   for (const assertion of assertions ?? []) {
-    const actualValue = actualFor(assertion, response);
-    if (!evaluateOperator(actualValue, assertion.operator, assertion.value, dataTypeOf(assertion))) {
-      return { passed: false, failedAssertion: { ...assertion, actualValue } };
-    }
+    const { passed, actualValue } = evaluate(assertion, response);
+    if (!passed) return { passed: false, failedAssertion: { ...assertion, actualValue } };
   }
   return { passed: true };
 }
 
-const show = (v: unknown) => (v === undefined ? '(missing)' : asText(v));
+/** For a schema rule the "actual" is the list of violations: the body itself can be very large. */
+function evaluate(assertion: Assertion, response: ResponseSnapshot): { passed: boolean; actualValue: unknown } {
+  const actualValue = actualFor(assertion, response);
+  if (assertion.operator === 'matches_schema') {
+    const violations = validateJsonSchema(assertion.schema ?? {}, actualValue);
+    return { passed: violations.length === 0, actualValue: violations.length === 0 ? 'matches' : violations.join('; ') };
+  }
+  return { passed: evaluateOperator(actualValue, assertion.operator, assertion.value, dataTypeOf(assertion)), actualValue };
+}
+
+function show(v: unknown): string {
+  const text = v === undefined ? '(missing)' : asText(v);
+  return text.length > MAX_SHOWN_LENGTH ? `${text.slice(0, MAX_SHOWN_LENGTH)}…` : text;
+}
+
+const targetOf = (a: Assertion): string => (a.path ? `${a.type} ${a.path}` : a.type);
+
+function expectationOf(a: Assertion): string {
+  if (a.operator === 'exists') return 'to exist';
+  if (a.operator === 'matches_schema') return 'to match the JSON Schema';
+  return `${a.operator.replace('_', ' ')} '${show(a.value)}' (${dataTypeOf(a)})`;
+}
+
+/** Response headers such as Set-Cookie are redacted in storage; do not repeat them in a result. */
+const showActual = (a: Assertion, actual: unknown): string =>
+  a.type === 'header' && actual !== undefined && isSensitiveName(a.path ?? '') ? REDACTED : show(actual);
+
+/** Every rule with its own outcome, in stored order. */
+export function evaluateAllAssertions(
+  assertions: Assertion[] | null | undefined,
+  response: ResponseSnapshot,
+): AssertionResult[] {
+  return (assertions ?? []).map((assertion) => {
+    const { passed, actualValue } = evaluate(assertion, response);
+    return {
+      type: assertion.type,
+      target: targetOf(assertion),
+      expected: expectationOf(assertion),
+      actual: showActual(assertion, actualValue),
+      passed,
+    };
+  });
+}
+
+export const describeResult = (r: Pick<AssertionResult, 'target' | 'expected' | 'actual'>): string =>
+  `Assertion failed on [${r.target}]: expected ${r.expected} but got '${r.actual}'`;
 
 export function describeFailure(f: AssertionFailure): string {
-  const target = f.path ? `${f.type} ${f.path}` : f.type;
-  const expected =
-    f.operator === 'exists' ? 'to exist' : `${f.operator.replace('_', ' ')} '${show(f.value)}' (${dataTypeOf(f)})`;
-  return `Assertion failed on [${target}]: expected ${expected} but got '${show(f.actualValue)}'`;
+  return describeResult({ target: targetOf(f), expected: expectationOf(f), actual: showActual(f, f.actualValue) });
 }
