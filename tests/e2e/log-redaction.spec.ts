@@ -2,7 +2,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import axios from 'axios';
 import { expect, test } from '@playwright/test';
-import { describeError } from '../../../api/src/utils/redact';
+import { describeError } from '../../apps/api/src/utils/redact';
 
 /**
  * Regression: integration.service logged the raw axios error when a Jira push failed, which

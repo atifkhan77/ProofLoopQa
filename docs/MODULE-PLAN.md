@@ -12,8 +12,8 @@ Working contract for the module teams. Each module has one owner. Shared foundat
 | Tenancy | `apps/api/src/utils/access.ts` | `findOwnProject`; foreign IDs answer 404. |
 | Readable IDs | `apps/api/src/utils/sequence.ts` | `createWithSequentialId`; never `count + 1`. |
 | LLM | `apps/api/src/services/llm-client.ts` | `completeJson` returns null when unavailable; every caller has a deterministic, honest fallback. |
-| Dialog | `apps/web/src/components/ui/confirm-dialog.tsx` | Every destructive action. |
-| Router mounts | `apps/api/src/index.ts`, `apps/web/src/App.tsx` | New route files and pages are already mounted. |
+| Dialog | `frontend/src/components/ui/confirm-dialog.tsx` | Every destructive action. |
+| Router mounts | `apps/api/src/index.ts`, `frontend/src/App.tsx` | New route files and pages are already mounted. |
 
 ## Rules
 

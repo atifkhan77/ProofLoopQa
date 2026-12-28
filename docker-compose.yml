@@ -1,3 +1,6 @@
+# Fixed: Compose would otherwise use the folder name, and the existing data volumes carry this prefix.
+name: proofloop-qa
+
 services:
   postgres:
     image: postgres:16-alpine

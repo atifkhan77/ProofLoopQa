@@ -8,7 +8,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const projects = {
   api: ['-p', 'apps/api/tsconfig.json', '--noEmit'],
   worker: ['-p', 'apps/worker/tsconfig.json', '--noEmit'],
-  web: ['-p', 'apps/web/tsconfig.app.json', '--noEmit'],
+  web: ['-p', 'frontend/tsconfig.app.json', '--noEmit'],
 };
 const wanted = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(projects);
 const { release } = await acquireSlot(45200, 2);

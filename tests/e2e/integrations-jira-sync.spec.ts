@@ -1,10 +1,10 @@
 import { expect, test } from '@playwright/test';
 import { prisma, type Defect } from '@proofloop/prisma';
 import { encryptSecret, VAULT_CONTEXT } from '@proofloop/shared';
-import type { AuthUser } from '../../../api/src/middlewares/auth.middleware';
-import { createJiraIssueForDefect } from '../../../api/src/services/integration.service';
-import type { OutboundRequest, Transport } from '../../../api/src/services/integrations/http-delivery';
-import { loadJiraConfig, pullDefect, pullProject, pushDefect } from '../../../api/src/services/integrations/jira-sync.service';
+import type { AuthUser } from '../../apps/api/src/middlewares/auth.middleware';
+import { createJiraIssueForDefect } from '../../apps/api/src/services/integration.service';
+import type { OutboundRequest, Transport } from '../../apps/api/src/services/integrations/http-delivery';
+import { loadJiraConfig, pullDefect, pullProject, pushDefect } from '../../apps/api/src/services/integrations/jira-sync.service';
 
 /**
  * Jira two-way sync against the real database with an injected transport: Jira credentials are

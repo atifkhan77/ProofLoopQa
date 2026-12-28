@@ -8,10 +8,15 @@
 **/playwright-report
 **/test-results
 **/tests
+# npm ci needs the manifest of every workspace.
+!tests/package.json
 **/test
 storage
 docs
 .git
+.github
+.agents
+backend-fastapi
 .vscode
 .idea
 Dockerfile

@@ -11,8 +11,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-cert
 FROM base AS manifests
 COPY package.json package-lock.json ./
 COPY apps/api/package.json apps/api/
-COPY apps/web/package.json apps/web/
 COPY apps/worker/package.json apps/worker/
+COPY frontend/package.json frontend/
 COPY packages/ai-engine/package.json packages/ai-engine/
 COPY packages/config/package.json packages/config/
 COPY packages/database-sentinel/package.json packages/database-sentinel/
@@ -20,6 +20,7 @@ COPY packages/evidence-engine/package.json packages/evidence-engine/
 COPY packages/playwright-engine/package.json packages/playwright-engine/
 COPY packages/prisma/package.json packages/prisma/
 COPY packages/shared/package.json packages/shared/
+COPY tests/package.json tests/
 
 FROM manifests AS deps
 RUN npm ci
@@ -32,11 +33,11 @@ COPY apps/worker apps/worker
 RUN npm run build -w @proofloop/api && npm run build -w @proofloop/worker
 
 FROM deps AS build-web
-COPY apps/web apps/web
+COPY frontend frontend
 COPY docker docker
 # Same origin as the web app: nginx forwards /api to the API container.
 ENV VITE_API_URL=/api
-RUN npm run build -w @proofloop/web && node docker/write-csp.mjs apps/web/dist/index.html docker/nginx.conf /tmp/nginx.conf
+RUN npm run build -w @proofloop/web && node docker/write-csp.mjs frontend/dist/index.html docker/nginx.conf /tmp/nginx.conf
 
 # Install scripts are not needed at run time; the generated Prisma client comes from the deps stage.
 FROM manifests AS prod-deps-api
@@ -89,7 +90,7 @@ CMD ["node", "node_modules/prisma/build/index.js", "migrate", "deploy", "--schem
 
 FROM nginxinc/nginx-unprivileged:1.29-alpine AS web
 COPY --from=build-web /tmp/nginx.conf /etc/nginx/conf.d/default.conf
-COPY --from=build-web /app/apps/web/dist /usr/share/nginx/html
+COPY --from=build-web /app/frontend/dist /usr/share/nginx/html
 EXPOSE 8080
 HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
   CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]

@@ -9,9 +9,9 @@ known problems.
 **Source:** *Spec* = came from a pasted implementation step · *Env* = tooling/environment ·
 *Impl* = found in our own code or tests
 
-Regression suite: `npm run test:e2e -w @proofloop/web` (Playwright, 802 tests as of 2026-12-22; starts API,
-web and worker), plus 2 opt-in outage tests: `$env:E2E_DB_OUTAGE='1'; npm run test:e2e -w @proofloop/web -- db-outage`
-and `$env:E2E_REDIS_OUTAGE='1'; npm run test:e2e -w @proofloop/web -- automation-worker` (stops/starts `proofloop-redis`).
+Regression suite: `npm run test:e2e -w @proofloop/e2e` (Playwright, 802 tests as of 2026-12-22; starts API,
+web and worker), plus 2 opt-in outage tests: `$env:E2E_DB_OUTAGE='1'; npm run test:e2e -w @proofloop/e2e -- db-outage`
+and `$env:E2E_REDIS_OUTAGE='1'; npm run test:e2e -w @proofloop/e2e -- automation-worker` (stops/starts `proofloop-redis`).
 
 **In the app:** all sections (1–12) are also stored as `Defect` rows (defId = the IDs below, status
 `CLOSED` = ✅, `OPEN` = ⚠️) in organization *ProofLoop Inc*, project *ProofLoop QA Platform*.

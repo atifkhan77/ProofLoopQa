@@ -39,19 +39,23 @@ The ports are those of the development setup.
 
 ```
 .
-├── .agents/, AGENTS.md          Rules for AI agents working in this repository
-├── .github/workflows/ci.yml     Continuous integration
-└── proofloop-qa/                npm workspaces root
-    ├── apps/api                 REST API
-    ├── apps/web                 Web app; Playwright end-to-end tests in tests/e2e
-    ├── apps/worker              Runs Playwright tests in Docker containers
-    ├── packages/prisma          Database schema, client, seed and maintenance scripts
-    ├── packages/shared          Encryption of stored secrets, token hashing
-    ├── packages/evidence-engine Storage and integrity checks of run artifacts
-    ├── scripts                  Type check and end-to-end test runners
-    ├── docker, Dockerfile       Production images
-    ├── docker-compose.yml       PostgreSQL and Redis for development
-    └── docker-compose.prod.yml  Complete production stack
+├── frontend                 Web app (React, Vite) and its unit tests
+├── apps/api                 REST API (Express)
+├── apps/worker              Runs Playwright tests in Docker containers
+├── backend-fastapi          FastAPI service: skeleton, not used by the app yet
+├── packages/prisma          Database schema, client, seed and maintenance scripts
+├── packages/shared          Encryption of stored secrets, token hashing
+├── packages/evidence-engine Storage and integrity checks of run artifacts
+├── tests/e2e                Playwright end-to-end tests
+├── scripts                  Type check and end-to-end test runners
+├── docs                     Module plan, issue log, audit reports
+├── docker, Dockerfile       Production images of the Node services
+├── docker-compose.yml       PostgreSQL and Redis for development
+├── docker-compose.prod.yml  Complete production stack
+├── Makefile                 Shortcuts for Docker Compose and the FastAPI service
+├── package.json             npm workspaces root
+├── .agents/, AGENTS.md      Rules for AI agents working in this repository
+└── .github/workflows/ci.yml Continuous integration
 ```
 
 `packages/ai-engine`, `config`, `database-sentinel` and `playwright-engine` are empty placeholders. That functionality lives in `apps/api/src/services` and `apps/worker/src`.
@@ -61,7 +65,6 @@ The ports are those of the development setup.
 You need Node.js 20 or newer (CI uses 24) and Docker. In development only PostgreSQL and Redis run in containers; the API, the web app and the worker run on your machine.
 
 ```bash
-cd proofloop-qa
 npm install
 cp .env.example .env      # then set JWT_SECRET, e.g. to the output of: openssl rand -hex 32
 npm run infra:up          # PostgreSQL on 5433, Redis on 6380
@@ -87,7 +90,7 @@ node packages/prisma/scripts/seed-demo-data.cjs
 
 ## Configuration
 
-`proofloop-qa/.env.example` lists the settings with comments. The important ones:
+`.env.example` lists the settings with comments. The important ones:
 
 - **`JWT_SECRET`** signs sessions; at least 32 random characters. The API does not start without it.
 - **`ENCRYPTION_KEY`** encrypts stored credentials (secret variables, database connections, Jira tokens, Slack webhooks) with AES-256-GCM. 32 bytes as hex or base64, the same for the API and the worker. It is required with `NODE_ENV=production`; in development a key is derived from `JWT_SECRET`. Back it up separately from the database: without it those values are lost.
@@ -120,7 +123,7 @@ It can be repeated safely, and it refuses to write if existing values cannot be 
 
 ## Tests
 
-Run in `proofloop-qa`:
+Run in the repository root:
 
 ```bash
 npm test                                     # unit tests, all workspaces
@@ -138,7 +141,7 @@ CI runs all of this for every pull request, plus `npm audit` for production depe
 
 `docker-compose.prod.yml` builds and runs PostgreSQL, Redis, a one-shot migration job, the API, the web app (nginx: static files, security headers, `/api` forwarded to the API) and, on request, the automation worker. The app containers run without root, without Linux capabilities and with a read-only file system. The migration job applies `packages/prisma/migrations`.
 
-1. Create `proofloop-qa/.env.production` (ignored by Git). The stack does not start while one of these is missing:
+1. Create `.env.production` (ignored by Git). The stack does not start while one of these is missing:
 
    ```bash
    POSTGRES_PASSWORD=   # openssl rand -hex 32
@@ -182,7 +185,7 @@ Clone URLs may only point to public addresses. List internal Git servers in `REP
 
 ## Contributing
 
-`AGENTS.md` and `.agents/rules` hold the binding rules for code and tests, `proofloop-qa/docs/MODULE-PLAN.md` the module overview, and `proofloop-qa/docs/ISSUE-LOG.md` the history of known issues and the reasons for unusual code.
+`AGENTS.md` and `.agents/rules` hold the binding rules for code and tests, `docs/MODULE-PLAN.md` the module overview, and `docs/ISSUE-LOG.md` the history of known issues and the reasons for unusual code.
 
 ## License
 

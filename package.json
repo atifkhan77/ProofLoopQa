@@ -6,7 +6,9 @@
   },
   "workspaces": [
     "apps/*",
-    "packages/*"
+    "frontend",
+    "packages/*",
+    "tests"
   ],
   "scripts": {
     "dev": "npm run dev --workspaces --if-present",

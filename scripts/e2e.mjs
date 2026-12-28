@@ -83,7 +83,7 @@ async function runShard(index) {
     const pushed = await run('prisma/build/index.js', ['db', 'push', `--schema=${schema}`, '--skip-generate', '--accept-data-loss'], env, prefix);
     if (pushed !== 0) return pushed;
     const shard = shards > 1 ? [`--shard=${index}/${shards}`] : [];
-    return await run('@playwright/test/cli.js', ['test', '-c', 'apps/web/playwright.config.ts', ...shard, ...passthrough], env, prefix);
+    return await run('@playwright/test/cli.js', ['test', '-c', 'tests/playwright.config.ts', ...shard, ...passthrough], env, prefix);
   } finally {
     release();
   }

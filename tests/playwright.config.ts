@@ -1,9 +1,9 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, devices } from '@playwright/test';
-import { API_ORIGIN, TARGET_PORT, WEB_ORIGIN, WEB_PORT } from './tests/e2e/helpers/env';
+import { API_ORIGIN, TARGET_PORT, WEB_ORIGIN, WEB_PORT } from './e2e/helpers/env';
 
-// apps/web is "type": "module", so __dirname is not defined.
+// tests is "type": "module", so __dirname is not defined.
 const configDir = path.dirname(fileURLToPath(import.meta.url));
 
 /**
@@ -13,7 +13,7 @@ const configDir = path.dirname(fileURLToPath(import.meta.url));
  * Preconditions: `npm run infra:up` (Postgres + Redis) and schema pushed.
  * Playwright starts the API and the Vite dev server itself.
  */
-const repoRoot = path.resolve(configDir, '../..');
+const repoRoot = path.resolve(configDir, '..');
 
 // Root .env holds DATABASE_URL, used by the test teardown to delete test data.
 process.loadEnvFile(path.join(repoRoot, '.env'));
@@ -22,7 +22,7 @@ process.loadEnvFile(path.join(repoRoot, '.env'));
 const slot = process.env.E2E_SLOT;
 
 export default defineConfig({
-  testDir: './tests/e2e',
+  testDir: './e2e',
   // Tests share one database; keep them serial and deterministic.
   fullyParallel: false,
   workers: 1,
@@ -57,7 +57,7 @@ export default defineConfig({
     },
     {
       command: `npx vite --port ${WEB_PORT} --strictPort`,
-      cwd: configDir,
+      cwd: path.join(repoRoot, 'frontend'),
       url: WEB_ORIGIN,
       reuseExistingServer: !process.env.CI && !slot,
       timeout: 120_000,

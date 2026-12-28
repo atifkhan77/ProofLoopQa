@@ -11,7 +11,7 @@ export default defineConfig({
   cacheDir: e2eSlot ? `node_modules/.vite-e2e-${e2eSlot}` : undefined,
   plugins: [react(), tailwindcss()],
   // Read .env from the monorepo root (only VITE_* vars are exposed to the client).
-  envDir: path.resolve(__dirname, '../..'),
+  envDir: path.resolve(__dirname, '..'),
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),

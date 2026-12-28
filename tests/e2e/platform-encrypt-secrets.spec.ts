@@ -8,7 +8,7 @@ import { decryptSecret, VAULT_CONTEXT } from '@proofloop/shared';
 
 /** packages/prisma/scripts/encrypt-secrets.cjs against real rows. It writes, so it never runs on the development database. */
 
-const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../packages/prisma/scripts/encrypt-secrets.cjs');
+const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../packages/prisma/scripts/encrypt-secrets.cjs');
 const ORG = `E2E Encrypt ${Date.now()}`;
 const PLAIN = { variable: 'plain-variable-value', connection: 'postgresql://u:plain-db-password@db.example.com/x', token: 'plain-jira-token', webhook: 'https://hooks.slack.com/services/plain' };
 
