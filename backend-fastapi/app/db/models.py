@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Index, String, Text, func, true
+from sqlalchemy import DateTime, Enum, ForeignKey, Index, String, Text, UniqueConstraint, func, true
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -74,6 +74,8 @@ class User(RecordMixin, Base):
 
 class Project(RecordMixin, Base):
     __tablename__ = "projects"
+    # Keys such as CORE identify a project within its organization; other organizations may reuse them.
+    __table_args__ = (UniqueConstraint("organization_id", "key", name="uq_projects_organization_key"),)
 
     organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
     name: Mapped[str] = mapped_column(String(200))
