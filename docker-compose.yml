@@ -34,6 +34,26 @@ services:
       retries: 10
     restart: unless-stopped
 
+  # Owned by backend-fastapi. The Node services use "postgres" above; neither touches the other's data.
+  fastapi-db:
+    image: postgres:16-alpine
+    container_name: proofloop-fastapi-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${FASTAPI_POSTGRES_USER:-proofloop}
+      POSTGRES_PASSWORD: ${FASTAPI_POSTGRES_PASSWORD:-change_me_local_only}
+      POSTGRES_DB: ${FASTAPI_POSTGRES_DB:-proofloop_db}
+    ports:
+      - "5434:5432"
+    volumes:
+      - fastapi_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${FASTAPI_POSTGRES_USER:-proofloop} -d ${FASTAPI_POSTGRES_DB:-proofloop_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
 volumes:
   proofloop_db_data:
   proofloop_redis_data:
+  fastapi_postgres_data:

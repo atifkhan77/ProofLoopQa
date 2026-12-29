@@ -42,7 +42,7 @@ The ports are those of the development setup.
 ├── frontend                 Web app (React, Vite) and its unit tests
 ├── apps/api                 REST API (Express)
 ├── apps/worker              Runs Playwright tests in Docker containers
-├── backend-fastapi          FastAPI service: skeleton, not used by the app yet
+├── backend-fastapi          FastAPI service: database schema only, not used by the app yet
 ├── packages/prisma          Database schema, client, seed and maintenance scripts
 ├── packages/shared          Encryption of stored secrets, token hashing
 ├── packages/evidence-engine Storage and integrity checks of run artifacts
@@ -50,7 +50,7 @@ The ports are those of the development setup.
 ├── scripts                  Type check and end-to-end test runners
 ├── docs                     Module plan, issue log, audit reports
 ├── docker, Dockerfile       Production images of the Node services
-├── docker-compose.yml       PostgreSQL and Redis for development
+├── docker-compose.yml       PostgreSQL (one per backend) and Redis for development
 ├── docker-compose.prod.yml  Complete production stack
 ├── Makefile                 Shortcuts for Docker Compose and the FastAPI service
 ├── package.json             npm workspaces root
@@ -87,6 +87,24 @@ Optional demo data. The script expects an organization named "ProofLoop Inc" wit
 ```bash
 node packages/prisma/scripts/seed-demo-data.cjs
 ```
+
+### FastAPI service
+
+`backend-fastapi` has its own PostgreSQL 16, the Compose service `fastapi-db`: port 5434 on your machine, `fastapi-db:5432` inside Docker. It shares nothing with the database of the Node services. You need Python 3.11 or newer (developed with 3.14). In PowerShell:
+
+```powershell
+docker compose up -d --wait fastapi-db
+cd backend-fastapi
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+Copy-Item .env.example .env
+alembic upgrade head
+```
+
+After changing `app/db/models.py`, run `alembic revision --autogenerate -m "what changed"` and read the generated file before applying it. Autogenerate does not drop enum types in `downgrade()`; add that by hand, as the first migration does.
+
+To use another password, set `FASTAPI_POSTGRES_PASSWORD` in the root `.env` and the same password in both URLs in `backend-fastapi/.env`. PostgreSQL reads it only when it creates the volume.
 
 ## Configuration
 

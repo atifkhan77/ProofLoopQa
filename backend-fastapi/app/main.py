@@ -1,4 +1,4 @@
-"""Minimal FastAPI stub. Routers, configuration and the database session follow in later steps."""
+"""Minimal FastAPI stub. Routers follow in later steps."""
 
 from fastapi import FastAPI
 
