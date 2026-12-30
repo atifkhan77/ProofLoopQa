@@ -122,7 +122,7 @@ uvicorn app.main:app --reload
 |---|---|
 | `viewer` | read |
 | `editor` | also create and change projects, environments, executions and release gates |
-| `admin` | also delete projects and create organizations |
+| `admin` | also delete projects |
 
 Everybody sees only their own organization; records of others return 404, like unknown ones. Role changes and deactivation apply at once, also to tokens already issued.
 

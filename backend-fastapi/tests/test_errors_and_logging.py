@@ -2,7 +2,7 @@
 
 import json
 import logging
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 
@@ -72,7 +72,7 @@ def test_routing_errors_use_the_common_error_body(client, method, path, status):
 
 
 def test_validation_error_does_not_repeat_the_input(client):
-    response = client.post("/api/v1/organizations", json={"name": "Acme", "slug": "My Secret"})
+    response = client.post("/api/v1/projects", json={"name": "Core", "key": "My Secret"})
 
     assert response.status_code == 422
     assert "My Secret" not in response.text
@@ -89,13 +89,13 @@ def test_value_postgres_cannot_store_returns_400(client, project, environment, r
 
 
 def test_malformed_json_returns_422(client):
-    response = client.post("/api/v1/organizations", content='{"name": ', headers={"Content-Type": "application/json"})
+    response = client.post("/api/v1/projects", content='{"name": ', headers={"Content-Type": "application/json"})
 
     assert response.status_code == 422
     assert response.json()["errors"]
 
 
 def test_nul_character_in_name_returns_400(client):
-    response = client.post("/api/v1/organizations", json={"name": "a\0b", "slug": f"test-{uuid4().hex}"})
+    response = client.post("/api/v1/projects", json={"name": "a\0b", "key": "CORE"})
 
     assert response.status_code == 400

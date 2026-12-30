@@ -100,7 +100,6 @@ def test_register_treats_email_case_as_the_same_address(anonymous, registered):
         ({"password": "short-1"}, "body.password"),
         ({"password": "x" * 129}, "body.password"),
         ({"email": "not-an-email"}, "body.email"),
-        ({"organization_slug": "Not A Slug"}, "body.organization_slug"),
         ({"role": "admin"}, "body.role"),
     ],
 )
@@ -109,6 +108,14 @@ def test_register_with_invalid_body_returns_422(anonymous, registration, change,
 
     assert response.status_code == 422
     assert [error["field"] for error in response.json()["errors"]] == [field]
+
+
+@pytest.mark.parametrize("slug", ["", "Acme", "a b", "-a", "a--b", "a\n", "x" * 101])
+def test_register_with_invalid_slug_returns_422(anonymous, registration, slug):
+    response = anonymous.post("/api/v1/auth/register", json=registration | {"organization_slug": slug})
+
+    assert response.status_code == 422
+    assert [error["field"] for error in response.json()["errors"]] == ["body.organization_slug"]
 
 
 # --- Login

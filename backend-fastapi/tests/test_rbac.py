@@ -1,5 +1,3 @@
-from uuid import uuid4
-
 import pytest
 
 from app.db.models import UserRole
@@ -16,7 +14,6 @@ def requests(create, organization, project, environment) -> dict:
     return {
         "list organizations": ("GET", "/organizations", None, 200),
         "get organization": ("GET", f"/organizations/{organization['id']}", None, 200),
-        "create organization": ("POST", "/organizations", {"name": "New", "slug": f"test-{uuid4().hex}"}, 201),
         "list projects": ("GET", "/projects", None, 200),
         "get project": ("GET", f"/projects/{project['id']}", None, 200),
         "create project": ("POST", "/projects", {"name": "New", "key": "NEW"}, 201),
@@ -49,7 +46,7 @@ EDITS = {"create project", "update project", "create environment", "create execu
 ALLOWED = {
     UserRole.VIEWER: READS,
     UserRole.EDITOR: READS | EDITS,
-    UserRole.ADMIN: READS | EDITS | {"create organization", "delete project"},
+    UserRole.ADMIN: READS | EDITS | {"delete project"},
 }
 
 
@@ -86,5 +83,5 @@ def test_every_route_except_register_and_login_requires_a_token(app, anonymous):
 
     statuses = {route: anonymous.request(route[0], route[1]).status_code for route in routes}
 
-    assert len(routes) >= 15
+    assert len(routes) >= 14
     assert statuses == dict.fromkeys(routes, 401)
