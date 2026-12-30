@@ -26,10 +26,10 @@ def test_create_project_with_used_key_returns_409(client, organization, project)
     }
 
 
-def test_create_project_with_key_of_other_organization_succeeds(client, create_organization, project):
-    other = create_organization()
+def test_create_project_with_key_of_other_organization_succeeds(client_of, create_user, create_organization, project):
+    other_client = client_of(create_user(create_organization()))
 
-    response = client.post(URL, json={"organization_id": other["id"], "name": "Core", "key": project["key"]})
+    response = other_client.post(URL, json={"name": "Core", "key": project["key"]})
 
     assert response.status_code == 201
 
@@ -65,25 +65,25 @@ def test_list_projects_pages_contain_every_project_once(client, create, organiza
     assert {page["total"] for page in pages} == {5}
 
 
-def test_list_projects_excludes_other_organizations(client, create_organization, project):
-    other = create_organization()
+def test_list_projects_excludes_other_organizations(client_of, create_user, create_organization, project):
+    other_client = client_of(create_user(create_organization()))
 
-    response = client.get(URL, params={"organization_id": other["id"]})
+    response = other_client.get(URL)
 
     assert response.json() == {"items": [], "total": 0, "limit": 20, "offset": 0}
 
 
 @pytest.mark.parametrize("params", [{"limit": 0}, {"limit": 101}, {"offset": -1}, {"organization_id": "x"}])
 def test_list_projects_with_invalid_parameter_returns_422(client, params):
-    response = client.get(URL, params={"organization_id": str(uuid4())} | params)
+    response = client.get(URL, params=params)
 
     assert response.status_code == 422
 
 
-def test_list_projects_without_organization_returns_422(client):
+def test_list_projects_without_organization_uses_the_own_one(client, project):
     response = client.get(URL)
 
-    assert response.status_code == 422
+    assert response.json()["items"] == [project]
 
 
 def test_update_project_changes_only_sent_fields(client, project):

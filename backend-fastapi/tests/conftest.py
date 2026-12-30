@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Generator
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -11,8 +11,11 @@ from sqlalchemy import Connection, create_engine
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.security import create_access_token
+from app.db.models import Organization, User, UserRole
 from app.db.session import get_db
 from app.main import create_app
+from app.schemas.organization import OrganizationRead
 
 Record = dict[str, Any]
 Create = Callable[..., Record]
@@ -48,8 +51,67 @@ def app(connection: Connection) -> FastAPI:
 
 
 @pytest.fixture
-def client(app: FastAPI) -> TestClient:
+def anonymous(app: FastAPI) -> TestClient:
     return TestClient(app)
+
+
+@pytest.fixture
+def db(connection: Connection) -> Generator[Session]:
+    """For what the API has no route for, such as adding a second user."""
+    with Session(connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as session:
+        yield session
+
+
+@pytest.fixture
+def create_organization(db: Session) -> Callable[[], Record]:
+    def create_organization() -> Record:
+        # Slugs are unique in the whole database, which may hold development data.
+        organization = Organization(name="Acme", slug=f"test-{uuid4().hex}")
+        db.add(organization)
+        db.commit()
+        return OrganizationRead.model_validate(organization).model_dump(mode="json")
+
+    return create_organization
+
+
+@pytest.fixture
+def organization(create_organization: Callable[[], Record]) -> Record:
+    return create_organization()
+
+
+@pytest.fixture
+def create_user(db: Session) -> Callable[..., User]:
+    def create_user(organization: Record, role: UserRole = UserRole.ADMIN, **fields: Any) -> User:
+        user = User(
+            organization_id=UUID(organization["id"]),
+            email=f"{uuid4().hex}@example.com",
+            full_name="Test User",
+            hashed_password="not a hash: this user cannot log in",
+            role=role,
+            **fields,
+        )
+        db.add(user)
+        db.commit()
+        return user
+
+    return create_user
+
+
+@pytest.fixture
+def client_of(app: FastAPI) -> Callable[[User], TestClient]:
+    """A client that sends the user's access token."""
+    return lambda user: TestClient(app, headers={"Authorization": f"Bearer {create_access_token(user)}"})
+
+
+@pytest.fixture
+def user(create_user: Callable[..., User], organization: Record) -> User:
+    return create_user(organization)
+
+
+@pytest.fixture
+def client(client_of: Callable[[User], TestClient], user: User) -> TestClient:
+    """Signed in as an admin of the organization fixture."""
+    return client_of(user)
 
 
 @pytest.fixture
@@ -65,19 +127,8 @@ def create(client: TestClient) -> Create:
 
 
 @pytest.fixture
-def create_organization(create: Create) -> Create:
-    # Slugs are unique in the whole database, which may hold development data.
-    return lambda: create("organizations", name="Acme", slug=f"test-{uuid4().hex}")
-
-
-@pytest.fixture
-def organization(create_organization: Create) -> Record:
-    return create_organization()
-
-
-@pytest.fixture
-def project(create: Create, organization: Record) -> Record:
-    return create("projects", organization_id=organization["id"], name="Core", key="CORE")
+def project(create: Create) -> Record:
+    return create("projects", name="Core", key="CORE")
 
 
 @pytest.fixture

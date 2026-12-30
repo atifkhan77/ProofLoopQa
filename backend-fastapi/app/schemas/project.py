@@ -11,7 +11,8 @@ Description = Annotated[str, StringConstraints(max_length=10_000)]
 
 
 class ProjectCreate(RequestModel):
-    organization_id: UUID
+    organization_id: UUID | None = None
+    """Default, and the only accepted value: the caller's organization."""
     name: Name
     key: ProjectKey
     description: Description | None = None

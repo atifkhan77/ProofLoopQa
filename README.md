@@ -99,6 +99,9 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 Copy-Item .env.example .env
+# Replaces the public placeholder with a random signing key; without one nothing starts.
+$key = python -c "import secrets; print(secrets.token_hex(32))"
+(Get-Content .env) -replace '^JWT_SECRET_KEY=.*', "JWT_SECRET_KEY=$key" | Set-Content .env
 alembic upgrade head
 pytest
 ```
@@ -113,7 +116,17 @@ $env:DATABASE_URL = (Get-Content .env) -match '^ALEMBIC_DATABASE_URL=' -replace 
 uvicorn app.main:app --reload
 ```
 
-The API has no authentication yet. Do not publish its port.
+`POST /api/v1/auth/register` creates an organization and its first user, an admin. `POST /api/v1/auth/login` returns an access token, which every other `/api/v1` route needs as `Authorization: Bearer <token>`. In `/docs`, paste it under Authorize.
+
+| Role | May |
+|---|---|
+| `viewer` | read |
+| `editor` | also create and change projects, environments, executions and release gates |
+| `admin` | also delete projects and create organizations |
+
+Everybody sees only their own organization; records of others return 404, like unknown ones. Role changes and deactivation apply at once, also to tokens already issued.
+
+Login and registration have no rate limit yet, so do not expose the API to the internet.
 
 `GET /health` answers as long as the process runs; `GET /ready` returns 503 while the database is unreachable. Logs are one JSON object per line. Their `request_id` is also in the response header `X-Request-ID`, which a caller may set.
 

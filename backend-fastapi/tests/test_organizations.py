@@ -3,7 +3,7 @@ from uuid import uuid4
 import pytest
 
 
-def test_create_organization_can_be_read_back(client, organization):
+def test_get_own_organization_returns_it(client, organization):
     response = client.get(f"/api/v1/organizations/{organization['id']}")
 
     assert response.status_code == 200
@@ -25,14 +25,21 @@ def test_create_organization_with_invalid_slug_returns_422(client, slug):
     assert [error["field"] for error in response.json()["errors"]] == ["body.slug"]
 
 
-def test_list_organizations_counts_new_ones(client, create_organization):
-    before = client.get("/api/v1/organizations").json()["total"]
+def test_create_organization_does_not_give_the_creator_access(client):
+    created = client.post("/api/v1/organizations", json={"name": "New", "slug": f"test-{uuid4().hex}"})
+
+    response = client.get(f"/api/v1/organizations/{created.json()['id']}")
+
+    assert created.status_code == 201
+    assert response.status_code == 404
+
+
+def test_list_organizations_returns_only_the_own_one(client, create_organization, organization):
     create_organization()
 
-    page = client.get("/api/v1/organizations").json()
+    response = client.get("/api/v1/organizations")
 
-    assert page["total"] == before + 1
-    assert (page["limit"], page["offset"]) == (20, 0)
+    assert response.json() == {"items": [organization], "total": 1, "limit": 20, "offset": 0}
 
 
 def test_get_unknown_organization_returns_404(client):

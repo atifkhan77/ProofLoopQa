@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import DbSession, Page, error_docs, get_or_404, not_found, paginate
+from app.api.deps import CurrentUser, DbSession, Editor, Page, error_docs, get_or_404, not_found, owned, paginate
 from app.db.models import (
     ApiAssertion,
     Environment,
@@ -32,16 +32,14 @@ from app.schemas.execution import (
 router = APIRouter(prefix="/executions", tags=["executions"])
 
 
-def check_references(db: Session, body: ExecutionCreate) -> None:
+def check_references(db: Session, user: User, body: ExecutionCreate) -> None:
     """The foreign keys only prove that the rows exist, not that they belong to the same tenant."""
-    project = get_or_404(db, Project, body.project_id)
-    environment = db.get(Environment, body.environment_id)
-    if environment is None or environment.project_id != project.id:
+    project = get_or_404(db, user, Project, body.project_id)
+    environment = get_or_404(db, user, Environment, body.environment_id)
+    if environment.project_id != project.id:
         raise not_found("Environment")
     if body.triggered_by_user_id is not None:
-        user = db.get(User, body.triggered_by_user_id)
-        if user is None or user.organization_id != project.organization_id:
-            raise not_found("User")
+        get_or_404(db, user, User, body.triggered_by_user_id)
 
 
 def load_detail(db: Session, execution: TestExecution) -> ExecutionDetail:
@@ -63,11 +61,14 @@ def load_detail(db: Session, execution: TestExecution) -> ExecutionDetail:
     )
 
 
-@router.post("", response_model=ExecutionDetail, status_code=status.HTTP_201_CREATED, responses=error_docs(400, 404))
-def create_execution(body: ExecutionCreate, db: DbSession) -> ExecutionDetail:
+@router.post(
+    "", response_model=ExecutionDetail, status_code=status.HTTP_201_CREATED, responses=error_docs(400, 403, 404)
+)
+def create_execution(body: ExecutionCreate, db: DbSession, user: Editor) -> ExecutionDetail:
     """Stores the execution and its assertions together, or nothing."""
-    check_references(db, body)
+    check_references(db, user, body)
     execution = TestExecution(**body.model_dump(exclude={"api_assertions"}))
+    execution.triggered_by_user_id = body.triggered_by_user_id or user.id
     db.add(execution)
     db.flush()
     db.add_all(ApiAssertion(execution_id=execution.id, **item.model_dump()) for item in body.api_assertions)
@@ -75,30 +76,31 @@ def create_execution(body: ExecutionCreate, db: DbSession) -> ExecutionDetail:
     return load_detail(db, execution)
 
 
-@router.get("", response_model=PaginatedResponse[ExecutionRead])
+@router.get("", response_model=PaginatedResponse[ExecutionRead], responses=error_docs(404))
 def list_executions(
-    project_id: UUID, db: DbSession, page: Page, status: ExecutionStatus | None = None
+    project_id: UUID, db: DbSession, user: CurrentUser, page: Page, status: ExecutionStatus | None = None
 ) -> dict[str, Any]:
-    query = select(TestExecution).where(TestExecution.project_id == project_id)
+    project = get_or_404(db, user, Project, project_id)
+    query = owned(user, TestExecution).where(TestExecution.project_id == project.id)
     if status is not None:
         query = query.where(TestExecution.status == status)
     return paginate(db, query, TestExecution, page)
 
 
 @router.get("/{execution_id}", response_model=ExecutionDetail, responses=error_docs(404))
-def get_execution(execution_id: UUID, db: DbSession) -> ExecutionDetail:
-    return load_detail(db, get_or_404(db, TestExecution, execution_id))
+def get_execution(execution_id: UUID, db: DbSession, user: CurrentUser) -> ExecutionDetail:
+    return load_detail(db, get_or_404(db, user, TestExecution, execution_id))
 
 
 @router.post(
     "/{execution_id}/release-gate",
     response_model=ReleaseGateRead,
     status_code=status.HTTP_201_CREATED,
-    responses=error_docs(404, 409),
+    responses=error_docs(403, 404, 409),
 )
-def evaluate_release_gate(execution_id: UUID, body: ReleaseGateCreate, db: DbSession) -> ReleaseGate:
+def evaluate_release_gate(execution_id: UUID, body: ReleaseGateCreate, db: DbSession, user: Editor) -> ReleaseGate:
     """Approves if the share of passed assertions reaches min_pass_rate. Every call adds an evaluation."""
-    execution = get_or_404(db, TestExecution, execution_id)
+    execution = get_or_404(db, user, TestExecution, execution_id)
     total, passed = db.execute(
         select(func.count(), func.count().filter(ApiAssertion.passed)).where(ApiAssertion.execution_id == execution.id)
     ).one()

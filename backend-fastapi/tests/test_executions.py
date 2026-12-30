@@ -41,10 +41,11 @@ def test_create_execution_with_assertions_can_be_read_back(client, create_execut
     assert created["release_gate"] is None
 
 
-def test_create_execution_without_optional_fields_uses_defaults(connection, create_execution):
+def test_create_execution_without_optional_fields_uses_defaults(connection, user, create_execution):
     created = create_execution()
 
     assert (created["status"], created["api_assertions"]) == ("pending", [])
+    assert created["triggered_by_user_id"] == str(user.id)
     query = text("SELECT summary_json IS NULL FROM test_executions WHERE id = :id")
     assert connection.scalar(query, {"id": created["id"]}) is True
 
@@ -59,20 +60,15 @@ def test_create_execution_with_environment_of_other_project_returns_404(client, 
 
 
 def test_create_execution_checks_that_user_belongs_to_the_organization(
-    client, connection, create_organization, organization, project, environment
+    client, create_user, create_organization, organization, project, environment
 ):
-    insert = text(
-        "INSERT INTO users (organization_id, email, full_name) VALUES (:org, :email, 'Test User') RETURNING id::text"
-    )
-    member, stranger = (
-        connection.scalar(insert, {"org": org["id"], "email": f"{uuid4().hex}@example.com"})
-        for org in (organization, create_organization())
-    )
+    member, stranger = create_user(organization), create_user(create_organization())
     body = {"project_id": project["id"], "environment_id": environment["id"]}
 
-    responses = [client.post(URL, json=body | {"triggered_by_user_id": user}) for user in (member, stranger)]
+    responses = [client.post(URL, json=body | {"triggered_by_user_id": str(who.id)}) for who in (member, stranger)]
 
     assert [response.status_code for response in responses] == [201, 404]
+    assert responses[0].json()["triggered_by_user_id"] == str(member.id)
     assert responses[1].json()["detail"] == "User not found"
 
 

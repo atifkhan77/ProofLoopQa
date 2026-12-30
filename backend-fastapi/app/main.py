@@ -21,6 +21,7 @@ logger = logging.getLogger("app")
 # Constraint names are internal, so a violation is described in the API's own words.
 CONFLICTS = {
     "ix_organizations_slug": "An organization with this slug already exists",
+    "ix_users_email": "A user with this email already exists",
     "uq_projects_organization_key": "The organization already has a project with this key",
 }
 

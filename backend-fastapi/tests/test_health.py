@@ -17,26 +17,26 @@ def use_unreachable_database(app: FastAPI) -> None:
     app.dependency_overrides[get_db] = get_broken_db
 
 
-def test_ready_with_database_returns_200(client: TestClient):
-    response = client.get("/ready")
+def test_ready_with_database_returns_200(anonymous: TestClient):
+    response = anonymous.get("/ready")
 
     assert response.status_code == 200
     assert response.json() == {"status": "ready", "database": "ok"}
 
 
-def test_ready_with_unreachable_database_returns_503(app: FastAPI, client: TestClient):
+def test_ready_with_unreachable_database_returns_503(app: FastAPI, anonymous: TestClient):
     use_unreachable_database(app)
 
-    response = client.get("/ready")
+    response = anonymous.get("/ready")
 
     assert response.status_code == 503
     assert response.json() == {"status": "unavailable", "database": "unreachable"}
 
 
-def test_health_with_unreachable_database_returns_200(app: FastAPI, client: TestClient):
+def test_health_with_unreachable_database_returns_200(app: FastAPI, anonymous: TestClient):
     use_unreachable_database(app)
 
-    response = client.get("/health")
+    response = anonymous.get("/health")
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}

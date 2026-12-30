@@ -55,6 +55,7 @@ class ExecutionCreate(RequestModel):
     project_id: UUID
     environment_id: UUID
     triggered_by_user_id: UUID | None = None
+    """Default: the caller. Otherwise a user of the same organization."""
     status: ExecutionStatus = ExecutionStatus.PENDING
     duration_ms: Milliseconds | None = None
     summary_json: dict[str, Any] | None = None
