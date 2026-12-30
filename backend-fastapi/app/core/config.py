@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     """Used by the application. Inside Docker the host is fastapi-db:5432."""
 
     alembic_database_url: str | None = None
-    """Set only where migrations need another address, e.g. localhost:5434 on the Docker host."""
+    """Set only where migrations need another address, e.g. 127.0.0.1:5434 on the Docker host."""
 
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
