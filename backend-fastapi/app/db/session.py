@@ -22,7 +22,10 @@ class Base(DeclarativeBase):
 
 
 # Connects on first use, not on import. pre_ping replaces connections lost in a database restart.
-engine = create_engine(get_settings().database_url, pool_pre_ping=True)
+# hide_parameters keeps row values out of logged exceptions. Without the timeout, an unreachable host blocks requests.
+engine = create_engine(
+    get_settings().database_url, pool_pre_ping=True, hide_parameters=True, connect_args={"connect_timeout": 5}
+)
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
 

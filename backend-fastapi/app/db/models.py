@@ -105,7 +105,7 @@ class TestExecution(RecordMixin, Base):
         pg_enum(ExecutionStatus, "execution_status"), server_default=ExecutionStatus.PENDING.value
     )
     duration_ms: Mapped[int | None]
-    summary_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    summary_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

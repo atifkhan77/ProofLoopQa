@@ -19,10 +19,13 @@ logs:
 	docker compose logs -f
 
 test:
-	pytest tests/
+	cd backend-fastapi && python -m pytest
+	npm test
+	npm run test:e2e
 
 migrate:
 	cd backend-fastapi && alembic upgrade head
 
 lint:
-	ruff check backend-fastapi/ tests/
+	ruff check backend-fastapi/
+	npm run lint

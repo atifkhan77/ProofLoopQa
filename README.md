@@ -42,7 +42,7 @@ The ports are those of the development setup.
 ├── frontend                 Web app (React, Vite) and its unit tests
 ├── apps/api                 REST API (Express)
 ├── apps/worker              Runs Playwright tests in Docker containers
-├── backend-fastapi          FastAPI service: database schema only, not used by the app yet
+├── backend-fastapi          FastAPI service: REST API /api/v1, not used by the web app yet
 ├── packages/prisma          Database schema, client, seed and maintenance scripts
 ├── packages/shared          Encryption of stored secrets, token hashing
 ├── packages/evidence-engine Storage and integrity checks of run artifacts
@@ -90,7 +90,7 @@ node packages/prisma/scripts/seed-demo-data.cjs
 
 ### FastAPI service
 
-`backend-fastapi` has its own PostgreSQL 16, the Compose service `fastapi-db`: port 5434 on your machine, `fastapi-db:5432` inside Docker. It shares nothing with the database of the Node services. You need Python 3.11 or newer (developed with 3.14). In PowerShell:
+`backend-fastapi` has its own PostgreSQL 16, the Compose service `fastapi-db`: port 5434 on your machine, `fastapi-db:5432` inside Docker. It shares nothing with the database of the Node services. You need Python 3.12 or newer (developed with 3.14). In PowerShell:
 
 ```powershell
 docker compose up -d --wait fastapi-db
@@ -100,7 +100,22 @@ python -m venv .venv
 pip install -r requirements.txt
 Copy-Item .env.example .env
 alembic upgrade head
+pytest
 ```
+
+The tests run against `fastapi-db`. Each one is a transaction that is rolled back, so your data stays as it is.
+
+To start the API on <http://localhost:8000/docs>:
+
+```powershell
+# DATABASE_URL in .env is the address inside Docker; on your machine the API needs the one Alembic uses.
+$env:DATABASE_URL = (Get-Content .env) -match '^ALEMBIC_DATABASE_URL=' -replace '^ALEMBIC_DATABASE_URL='
+uvicorn app.main:app --reload
+```
+
+The API has no authentication yet. Do not publish its port.
+
+`GET /health` answers as long as the process runs; `GET /ready` returns 503 while the database is unreachable. Logs are one JSON object per line. Their `request_id` is also in the response header `X-Request-ID`, which a caller may set.
 
 After changing `app/db/models.py`, run `alembic revision --autogenerate -m "what changed"` and read the generated file before applying it. Autogenerate does not drop enum types in `downgrade()`; add that by hand, as the first migration does.
 
@@ -144,7 +159,7 @@ It can be repeated safely, and it refuses to write if existing values cannot be 
 Run in the repository root:
 
 ```bash
-npm test                                     # unit tests, all workspaces
+npm test                                     # unit tests, all workspaces (the FastAPI tests: see above)
 npm run lint
 node scripts/check.mjs api web worker        # type checks
 node scripts/e2e.mjs defects-api defects-ui  # chosen end-to-end specs
@@ -153,7 +168,7 @@ node scripts/e2e.mjs                         # full end-to-end suite; --shards=2
 
 End-to-end tests need `npm run infra:up` and, once, `npx playwright install chromium`. The script starts its own API, web app and worker on separate ports with a separate database (`proofloop_e2e_<n>`), so the development data is not touched. The worker specs also need Docker and pull a Playwright image of about 2 GB.
 
-CI runs all of this for every pull request, plus `npm audit` for production dependencies, a check that the migrations match the schema, and a build of the production images.
+CI runs all of this, but not yet the FastAPI tests, for every pull request, plus `npm audit` for production dependencies, a check that the migrations match the schema, and a build of the production images.
 
 ## Production
 
