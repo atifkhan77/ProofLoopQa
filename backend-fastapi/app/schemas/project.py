@@ -3,7 +3,7 @@ from uuid import UUID
 
 from pydantic import StringConstraints, model_validator
 
-from app.schemas.common import Name, RecordRead, RequestModel
+from app.schemas.common import Name, RecordRead, RequestModel, refuse_null
 
 # Uppercase only: otherwise "core" and "CORE" would be two projects of one organization.
 ProjectKey = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_-]{0,19}$")]
@@ -26,11 +26,8 @@ class ProjectUpdate(RequestModel):
     description: Description | None = None
 
     @model_validator(mode="after")
-    def refuse_null(self) -> Self:
-        for field in ("name", "key"):
-            if field in self.model_fields_set and getattr(self, field) is None:
-                raise ValueError(f"{field} cannot be null")
-        return self
+    def check_nulls(self) -> Self:
+        return refuse_null(self, "name", "key")
 
 
 class ProjectRead(RecordRead):

@@ -20,6 +20,14 @@ class RequestModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+def refuse_null[M: BaseModel](body: M, *fields: str) -> M:
+    """For updates, where None as the default means "not sent" but a sent null would be stored."""
+    for field in fields:
+        if field in body.model_fields_set and getattr(body, field) is None:
+            raise ValueError(f"{field} cannot be null")
+    return body
+
+
 class RecordRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

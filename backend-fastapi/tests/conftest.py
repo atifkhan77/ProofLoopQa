@@ -1,9 +1,11 @@
 """Fixtures. The tests use the real PostgreSQL of fastapi-db and leave nothing in it."""
 
 from collections.abc import Callable, Generator
+from ipaddress import ip_address
 from typing import Any
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -16,6 +18,7 @@ from app.db.models import Organization, User, UserRole
 from app.db.session import get_db
 from app.main import create_app
 from app.schemas.organization import OrganizationRead
+from app.services.webhooks import WebhookSender, get_webhook_sender
 
 Record = dict[str, Any]
 Create = Callable[..., Record]
@@ -38,15 +41,66 @@ def connection(engine) -> Generator[Connection]:
 
 
 @pytest.fixture
-def app(connection: Connection) -> FastAPI:
-    """Every request gets its own session, as in production, but a commit only releases a savepoint."""
+def session_factory(connection: Connection) -> Callable[[], Session]:
+    """Sessions in the test's transaction: a commit only releases a savepoint."""
+    return lambda: Session(connection, join_transaction_mode="create_savepoint", expire_on_commit=False)
+
+
+class FakeReceiver:
+    """The internet as webhooks see it: DNS and one server that answers everything."""
+
+    def __init__(self) -> None:
+        self.addresses = {"localhost": ["127.0.0.1", "::1"]}
+        self.replies: list[int | Exception] = []
+        """For the next requests: a status or a network error. Then always 200."""
+        self.requests: list[httpx.Request] = []
+        self.waits: list[float] = []
+
+    def resolve(self, host: str) -> list[str]:
+        try:
+            return [str(ip_address(host))]
+        except ValueError:
+            return self.addresses.get(host, ["93.184.215.14"])
+
+    async def answer(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        reply = self.replies.pop(0) if self.replies else 200
+        if isinstance(reply, Exception):
+            raise reply
+        return httpx.Response(reply)
+
+    async def sleep(self, seconds: float) -> None:
+        self.waits.append(seconds)
+
+
+@pytest.fixture
+def receiver() -> FakeReceiver:
+    return FakeReceiver()
+
+
+@pytest.fixture
+def webhook_sender(session_factory: Callable[[], Session], receiver: FakeReceiver) -> WebhookSender:
+    return WebhookSender(
+        session_factory=session_factory,
+        timeout=5,
+        max_retries=3,
+        transport=httpx.MockTransport(receiver.answer),
+        sleep=receiver.sleep,
+        resolve=receiver.resolve,
+    )
+
+
+@pytest.fixture
+def app(session_factory: Callable[[], Session], webhook_sender: WebhookSender) -> FastAPI:
+    """Every request gets its own session, as in production."""
 
     def get_test_db() -> Generator[Session]:
-        with Session(connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as session:
+        with session_factory() as session:
             yield session
 
     app = create_app()
     app.dependency_overrides[get_db] = get_test_db
+    app.dependency_overrides[get_webhook_sender] = lambda: webhook_sender
     return app
 
 
@@ -56,9 +110,9 @@ def anonymous(app: FastAPI) -> TestClient:
 
 
 @pytest.fixture
-def db(connection: Connection) -> Generator[Session]:
+def db(session_factory: Callable[[], Session]) -> Generator[Session]:
     """For what the API has no route for, such as adding a second user."""
-    with Session(connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as session:
+    with session_factory() as session:
         yield session
 
 

@@ -25,7 +25,9 @@ def other(other_client) -> dict:
     environment = create("environments", project_id=project["id"], name="prod", base_url="https://b.example.com")
     ids = {"project_id": project["id"], "environment_id": environment["id"]}
     execution = create("executions", **ids, api_assertions=[ASSERTION])
-    return {"organization": project["organization_id"], "execution": execution["id"]} | {
+    webhook = create("webhooks", url="https://hooks.example.com/b")
+    create(f"executions/{execution['id']}/release-gate", name="passes")
+    return {"organization": project["organization_id"], "execution": execution["id"], "webhook": webhook["id"]} | {
         "project": project["id"],
         "environment": environment["id"],
     }
@@ -34,6 +36,7 @@ def other(other_client) -> dict:
 def requests_for(ids: dict, own_project: str, own_environment: str) -> dict:
     """Every way to name a record of B."""
     project, execution = f"/projects/{ids['project']}", f"/executions/{ids['execution']}"
+    webhook = f"/webhooks/{ids['webhook']}"
     environment = {"name": "x", "base_url": "https://x.example.com"}
     return {
         "get organization": ("GET", f"/organizations/{ids['organization']}", None),
@@ -47,6 +50,10 @@ def requests_for(ids: dict, own_project: str, own_environment: str) -> dict:
         "list executions": ("GET", f"/executions?project_id={ids['project']}", None),
         "get execution": ("GET", execution, None),
         "evaluate release gate": ("POST", f"{execution}/release-gate", {}),
+        "list deliveries": ("GET", f"{webhook}/deliveries", None),
+        "update webhook": ("PATCH", webhook, {"is_active": False}),
+        "ping webhook": ("POST", f"{webhook}/ping", None),
+        "delete webhook": ("DELETE", webhook, None),
         "create execution": (
             "POST",
             "/executions",
@@ -89,6 +96,8 @@ def test_refused_requests_change_nothing_in_the_other_organization(client, other
         f"/environments?project_id={other['project']}",
         f"/executions?project_id={other['project']}",
         f"/executions/{other['execution']}",
+        "/webhooks",
+        f"/webhooks/{other['webhook']}/deliveries",
     ]
     before = [other_client.get(f"/api/v1{path}").json() for path in paths]
 
@@ -100,9 +109,11 @@ def test_refused_requests_change_nothing_in_the_other_organization(client, other
 def test_lists_contain_only_own_records(client, organization, project, other):
     organizations = client.get("/api/v1/organizations").json()
     projects = client.get("/api/v1/projects").json()
+    webhooks = client.get("/api/v1/webhooks").json()
 
     assert (organizations["items"], organizations["total"]) == ([organization], 1)
     assert (projects["items"], projects["total"]) == ([project], 1)
+    assert (webhooks["items"], webhooks["total"]) == ([], 0)
 
 
 def test_project_cannot_be_moved_to_other_organization(client, project, other):

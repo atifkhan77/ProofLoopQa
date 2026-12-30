@@ -11,6 +11,7 @@ def requests(create, organization, project, environment) -> dict:
     """One valid request per route, with the status it returns if the role allows it."""
     ids = {"project_id": project["id"], "environment_id": environment["id"]}
     execution = create("executions", **ids, api_assertions=[ASSERTION])
+    webhook = create("webhooks", url="https://hooks.example.com/a")
     return {
         "list organizations": ("GET", "/organizations", None, 200),
         "get organization": ("GET", f"/organizations/{organization['id']}", None, 200),
@@ -29,6 +30,12 @@ def requests(create, organization, project, environment) -> dict:
         "list executions": ("GET", f"/executions?project_id={project['id']}", None, 200),
         "get execution": ("GET", f"/executions/{execution['id']}", None, 200),
         "create execution": ("POST", "/executions", ids, 201),
+        "list webhooks": ("GET", "/webhooks", None, 200),
+        "list deliveries": ("GET", f"/webhooks/{webhook['id']}/deliveries", None, 200),
+        "create webhook": ("POST", "/webhooks", {"url": "https://hooks.example.com/b"}, 201),
+        "update webhook": ("PATCH", f"/webhooks/{webhook['id']}", {"is_active": False}, 200),
+        "ping webhook": ("POST", f"/webhooks/{webhook['id']}/ping", None, 202),
+        "delete webhook": ("DELETE", f"/webhooks/{webhook['id']}", None, 204),
         "evaluate release gate": ("POST", f"/executions/{execution['id']}/release-gate", {}, 201),
     }
 
@@ -41,19 +48,23 @@ READS = {
     "list environments",
     "list executions",
     "get execution",
+    "list webhooks",
+    "list deliveries",
 }
 EDITS = {"create project", "update project", "create environment", "create execution", "evaluate release gate"}
 ALLOWED = {
     UserRole.VIEWER: READS,
     UserRole.EDITOR: READS | EDITS,
-    UserRole.ADMIN: READS | EDITS | {"delete project"},
+    UserRole.ADMIN: READS
+    | EDITS
+    | {"delete project", "create webhook", "update webhook", "ping webhook", "delete webhook"},
 }
 
 
 @pytest.mark.parametrize("role", list(UserRole))
 def test_role_can_do_exactly_what_the_matrix_allows(client_of, create_user, organization, requests, role):
     client = client_of(create_user(organization, role))
-    deletes_last = sorted(requests, key=lambda name: name == "delete project")
+    deletes_last = sorted(requests, key=lambda name: name.startswith("delete"))
 
     actual = {}
     for name in deletes_last:
@@ -83,5 +94,5 @@ def test_every_route_except_register_and_login_requires_a_token(app, anonymous):
 
     statuses = {route: anonymous.request(route[0], route[1]).status_code for route in routes}
 
-    assert len(routes) >= 14
+    assert len(routes) >= 20
     assert statuses == dict.fromkeys(routes, 401)

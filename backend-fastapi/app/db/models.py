@@ -30,6 +30,11 @@ class ExecutionStatus(enum.StrEnum):
     FAILED = "failed"
 
 
+class DeliveryStatus(enum.StrEnum):
+    SUCCESS = "success"
+    FAILED = "failed"
+
+
 class GateDecision(enum.StrEnum):
     APPROVED = "approved"
     BLOCKED = "blocked"
@@ -135,3 +140,33 @@ class ReleaseGate(RecordMixin, Base):
     actual_pass_rate: Mapped[float]  # percent, 0-100
     decision: Mapped[GateDecision] = mapped_column(pg_enum(GateDecision, "gate_decision"))
     evaluated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class WebhookEndpoint(RecordMixin, Base):
+    __tablename__ = "webhook_endpoints"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    url: Mapped[str] = mapped_column(String(2048))
+    secret: Mapped[str] = mapped_column(String(1000))  # encrypted, see app/core/security.py
+    event_type: Mapped[str] = mapped_column(String(100), server_default="release_gate.failed")
+    is_active: Mapped[bool] = mapped_column(server_default=true())
+
+
+class WebhookDelivery(RecordMixin, Base):
+    """One event for one webhook, with the result of its last attempt."""
+
+    __tablename__ = "webhook_deliveries"
+
+    webhook_endpoint_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("webhook_endpoints.id", ondelete="CASCADE"), index=True
+    )
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    execution_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("test_executions.id", ondelete="SET NULL"), index=True
+    )
+    event_type: Mapped[str] = mapped_column(String(100))
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    status: Mapped[str] = mapped_column(String(20))  # a DeliveryStatus
+    attempt_count: Mapped[int]
+    response_status_code: Mapped[int | None]  # NULL: no response, e.g. a timeout
+    last_error: Mapped[str | None] = mapped_column(Text)

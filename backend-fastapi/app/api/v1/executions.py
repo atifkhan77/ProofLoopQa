@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -28,6 +28,7 @@ from app.schemas.execution import (
     ReleaseGateCreate,
     ReleaseGateRead,
 )
+from app.services.webhooks import RELEASE_GATE_FAILED, Event, Webhooks
 
 router = APIRouter(prefix="/executions", tags=["executions"])
 
@@ -98,8 +99,18 @@ def get_execution(execution_id: UUID, db: DbSession, user: CurrentUser) -> Execu
     status_code=status.HTTP_201_CREATED,
     responses=error_docs(403, 404, 409),
 )
-def evaluate_release_gate(execution_id: UUID, body: ReleaseGateCreate, db: DbSession, user: Editor) -> ReleaseGate:
-    """Approves if the share of passed assertions reaches min_pass_rate. Every call adds an evaluation."""
+def evaluate_release_gate(
+    execution_id: UUID,
+    body: ReleaseGateCreate,
+    db: DbSession,
+    user: Editor,
+    background: BackgroundTasks,
+    webhooks: Webhooks,
+) -> ReleaseGate:
+    """Approves if the share of passed assertions reaches min_pass_rate. Every call adds an evaluation.
+
+    A blocked gate notifies the organization's webhooks after the response.
+    """
     execution = get_or_404(db, user, TestExecution, execution_id)
     total, passed = db.execute(
         select(func.count(), func.count().filter(ApiAssertion.passed)).where(ApiAssertion.execution_id == execution.id)
@@ -118,4 +129,13 @@ def evaluate_release_gate(execution_id: UUID, body: ReleaseGateCreate, db: DbSes
     )
     db.add(gate)
     db.commit()
+    if gate.decision is GateDecision.BLOCKED:
+        event = Event(
+            type=RELEASE_GATE_FAILED,
+            organization_id=user.organization_id,
+            project_id=execution.project_id,
+            execution_id=execution.id,
+            summary={"passed": passed, "failed": total - passed, "decision": gate.decision.value},
+        )
+        background.add_task(webhooks.dispatch, event)
     return gate

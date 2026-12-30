@@ -47,6 +47,8 @@ def configure_logging(level: str) -> None:
         logging.getLogger(name).handlers.clear()
         logging.getLogger(name).propagate = True
     logging.getLogger("uvicorn.access").disabled = True
+    # Logs the full URL of every call, and webhook URLs may contain secrets.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 class RequestContextMiddleware:
@@ -70,21 +72,32 @@ class RequestContextMiddleware:
         # Without the query string, which may hold personal data.
         fields = {"method": scope["method"], "path": scope["path"], "status_code": None}
         start = perf_counter()
+        finished = False
+
+        def finish() -> None:
+            nonlocal finished
+            finished = True
+            duration_ms = round((perf_counter() - start) * 1000, 2)
+            logger.info("Request finished", extra={**fields, "duration_ms": duration_ms})
 
         async def send_with_id(message: Message) -> None:
             if message["type"] == "http.response.start":
                 fields["status_code"] = message["status"]
                 MutableHeaders(scope=message)["X-Request-ID"] = request_id
             await send(message)
+            # Here and not at the end: background tasks run after the response and do not count.
+            if message["type"] == "http.response.body" and not message.get("more_body"):
+                finish()
 
         try:
             await self.app(scope, receive, send_with_id)
         except Exception:
             logger.exception("Unhandled exception", extra=fields)
-            if fields["status_code"] is not None:
+            if fields["status_code"] is None:
+                await self.on_error()(scope, receive, send_with_id)
+            elif not finished:
                 raise  # part of the response is already sent: only closing the connection shows the failure
-            await self.on_error()(scope, receive, send_with_id)
         finally:
-            duration_ms = round((perf_counter() - start) * 1000, 2)
-            logger.info("Request finished", extra={**fields, "duration_ms": duration_ms})
+            if not finished:
+                finish()
             request_id_var.reset(token)

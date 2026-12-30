@@ -1,9 +1,12 @@
-"""Password hashing and access tokens."""
+"""Password hashing, access tokens and encryption of stored secrets."""
 
+import base64
+import hashlib
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import jwt
+from cryptography.fernet import Fernet, InvalidToken
 from pwdlib import PasswordHash
 
 from app.core.config import get_settings
@@ -53,3 +56,24 @@ def read_access_token(token: str) -> UUID | None:
         return UUID(claims["sub"])
     except (jwt.InvalidTokenError, ValueError):
         return None
+
+
+class DecryptionError(Exception):
+    """The value was encrypted with another key."""
+
+
+def _fernet() -> Fernet:
+    # Fernet needs exactly 32 bytes. A plain hash is enough because the key is random, not a password.
+    key = get_settings().webhook_encryption_key.get_secret_value()
+    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(key.encode()).digest()))
+
+
+def encrypt_secret(value: str) -> str:
+    return _fernet().encrypt(value.encode()).decode()
+
+
+def decrypt_secret(value: str) -> str:
+    try:
+        return _fernet().decrypt(value).decode()
+    except InvalidToken as exc:
+        raise DecryptionError from exc

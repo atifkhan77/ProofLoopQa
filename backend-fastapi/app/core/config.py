@@ -29,7 +29,17 @@ class Settings(BaseSettings):
     jwt_algorithm: Literal["HS256", "HS384", "HS512"] = "HS256"
     access_token_expire_minutes: int = Field(default=60, ge=1, le=1440)
 
-    @field_validator("jwt_secret_key")
+    webhook_encryption_key: SecretStr = Field(min_length=32)
+    """Encrypts the signing secrets in the database. After a change, every webhook has to be created again."""
+
+    webhook_timeout_seconds: float = Field(default=5, gt=0, le=30)
+    webhook_max_retries: int = Field(default=3, ge=0, le=10)
+    """Retries after the first attempt, so 3 means up to 4 attempts."""
+
+    webhook_allow_loopback: bool = False
+    """Development only: lets webhooks call services on this machine."""
+
+    @field_validator("jwt_secret_key", "webhook_encryption_key")
     @classmethod
     def refuse_placeholder(cls, value: SecretStr) -> SecretStr:
         """The placeholder of .env.example is public."""

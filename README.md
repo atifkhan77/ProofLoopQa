@@ -99,9 +99,11 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 Copy-Item .env.example .env
-# Replaces the public placeholder with a random signing key; without one nothing starts.
-$key = python -c "import secrets; print(secrets.token_hex(32))"
-(Get-Content .env) -replace '^JWT_SECRET_KEY=.*', "JWT_SECRET_KEY=$key" | Set-Content .env
+# Replaces the public placeholders with random keys; without them nothing starts.
+foreach ($name in 'JWT_SECRET_KEY', 'WEBHOOK_ENCRYPTION_KEY') {
+    $key = python -c "import secrets; print(secrets.token_hex(32))"
+    (Get-Content .env) -replace "^$name=.*", "$name=$key" | Set-Content .env
+}
 alembic upgrade head
 pytest
 ```
@@ -122,9 +124,27 @@ uvicorn app.main:app --reload
 |---|---|
 | `viewer` | read |
 | `editor` | also create and change projects, environments, executions and release gates |
-| `admin` | also delete projects |
+| `admin` | also delete projects and manage webhooks |
 
 Everybody sees only their own organization; records of others return 404, like unknown ones. Role changes and deactivation apply at once, also to tokens already issued.
+
+#### Webhooks
+
+When a release gate blocks, the service sends a `release_gate.failed` event to every active webhook of the organization. `POST /api/v1/webhooks` creates one and shows its signing secret, only this once; `POST /api/v1/webhooks/{id}/ping` sends a test event; `GET /api/v1/webhooks/{id}/deliveries` lists the results.
+
+To check that an event is genuine, compute the HMAC-SHA256 of the raw request body with the secret as text, and compare it in constant time with `X-ProofLoop-Signature`:
+
+```python
+expected = "sha256=" + hmac.new(secret.encode(), raw_body, hashlib.sha256).hexdigest()
+genuine = hmac.compare_digest(expected, request.headers["X-ProofLoop-Signature"])
+```
+
+- An attempt may take 5 seconds. Timeouts, network errors, 429 and 5xx are retried up to 3 times, after 0.5, 1 and 2 seconds. Any other status than 2xx fails at once; redirects are not followed.
+- A receiver can get an event twice, for example when its answer is lost. `X-ProofLoop-Delivery` stays the same for all attempts.
+- Retries run in the API process. If it stops meanwhile, the delivery stays `failed` with "The delivery was interrupted" and is not resumed.
+- URLs must point to public internet addresses, which is checked before every attempt. To try a receiver on your own machine, set `WEBHOOK_ALLOW_LOOPBACK=true`, in development only.
+
+#### Limits
 
 Login and registration have no rate limit yet, so do not expose the API to the internet.
 
